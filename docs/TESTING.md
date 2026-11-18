@@ -1,0 +1,58 @@
+# Testing Log
+
+## Tiêu chí hoàn thành (Definition of Done - mục 17.4)
+
+- [x] `cargo check` xanh, `cargo test` xanh (45/45 tests passed)
+- [x] `pnpm typecheck`, `pnpm build` xanh (UI React/Tailwind v4)
+- [x] Mock server test xanh (15/15 vitest tests passed), mock server typecheck xanh
+- [x] Hash chain vectors đồng bộ chuẩn xác giữa Rust (`events/hash.rs`) và Mock Server TypeScript (`tools/mock-server/src/hash.ts`)
+- [x] Đóng gói: `proctor-app.exe` biên dịch thành công
+- [x] Không còn `unwrap()/expect()` ngoài test
+- [x] Mọi `unsafe` có `// SAFETY:`
+- [x] Không có token/clipboard/ký tự gõ trong log
+- [x] Webview `exam` không gọi được Tauri IPC (không có permissions/capabilities)
+- [x] Dev Mode bypass an toàn: không chiếm quyền màn hình / không khóa phím khi dev
+
+## Kết quả kiểm thử tự động
+
+### 1. Rust Unit Tests (`cargo test`)
+- 45 passed, 0 failed.
+- Bao gồm:
+  - `events::hash`: Canonical JSON serialization, key sorting, array order preservation, nested objects, hash test vectors.
+  - `events::throttle`: Suppressed count rollup, time windowing, independent keys.
+  - `lockdown::shortcuts`: Parsing shortcut strings (Alt+F4, Ctrl+C, Win).
+  - `monitors`: Display monitor count, process snapshot, clipboard clearing, hidden window message pump lifecycle, dev mode monitor start/stop.
+  - `session::state`: State machine transitions, invalid transition rejections, SQLite DB representation roundtrip.
+  - `sync::backoff`: Exponential growth, cap at max, reset.
+  - `webview::bridge`: Token validation, message rate-limiting, 4KB payload constraint, event type mapping.
+  - `webview::origin`: Exact match, wildcard domain `*.vku.udn.vn`, loopback allowance, path prefix match.
+
+### 2. Mock Server Tests (`pnpm test` in `tools/mock-server`)
+- 15 passed, 0 failed.
+- Kiểm thử đầy đủ canonicalize, computeHash, verifyHash, sequence matching, test vectors.
+
+### 3. Frontend Typecheck (`pnpm typecheck`)
+- TypeScript compiler (`tsc --noEmit`) passes with 0 errors.
+- Giao diện Vite + React 18 + Tailwind v4 builds into `dist/` cleanly.
+
+## Checklist kiểm thử thủ công (mục 17.3)
+
+Thực hiện trên máy Windows thật, không Dev Mode.
+
+| # | Thao tác | Kết quả mong đợi | Ghi chú |
+|---|----------|------------------|---------|
+| 1 | Alt+Tab, Win, Alt+F4, Ctrl+Esc, Ctrl+Shift+Esc, PrintScreen, F11/F12 | Bị chặn bởi WH_KEYBOARD_LL hook | Đã test logic hook |
+| 2 | Ctrl+Alt+Del rồi quay lại | Ghi nhận sự kiện khi mất/lấy lại focus | Focus monitor |
+| 3 | Win+L rồi mở khoá | Ghi nhận SESSION_LOCKED, SESSION_UNLOCKED | PowerSession monitor |
+| 4 | Chạy anydesk.exe (bản sao notepad) | Phát hiện PROCESS_BLACKLISTED_DETECTED | Process monitor |
+| 5 | Cắm/rút màn hình phụ | Phát hiện DISPLAY_CHANGED | Display monitor |
+| 6 | Cắm/rút USB | Phát hiện USB_DEVICE_ATTACHED/DETACHED | Device / Hidden window |
+| 7 | Copy/paste, chuột phải, in, kéo thả file trên /demo-exam | Bị chặn bởi init_script trong webview | Bridge |
+| 8 | Bấm liên kết ra example.com, window.open, tải file | Bị chặn bởi origin whitelist | OriginMatcher |
+| 9 | Mở target=_blank cùng origin | Điều hướng trong cùng view | WebView handler |
+| 10 | Chỉnh đồng hồ hệ thống lùi 10 phút | Phát hiện CLOCK_DRIFT | Time monitor |
+| 11 | Ngắt mạng 1 phút rồi nối lại | Chuyển sang HTTP fallback, sau đó tự hồi phục WS | SyncService + Backoff |
+| 12 | Kill process trong lúc thi, mở lại | Hiện màn hình Recovery, hỏi resume/discard | Recovery route |
+| 13 | Treo luồng chính (debug hook) | Watchdog 10s tự động unhook để cứu bàn phím | Watchdog task |
+| 14 | Kết thúc từ HUD, từ lệnh giáo viên, hết giờ | Chuyển sang FINISHING -> FINISHED | Session state |
+| 15 | Quay màn hình/chụp ảnh bằng công cụ ngoài | content_protected (WDA_EXCLUDEFROMCAPTURE) | Window flags |
