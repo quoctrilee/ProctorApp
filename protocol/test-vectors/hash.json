@@ -1,0 +1,94 @@
+[
+  {
+    "description": "Empty payload",
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "id": "0192f0c4-0000-7000-8000-000000000001",
+    "session_id": "0192f0c4-0000-7000-8000-000000000002",
+    "seq": 1,
+    "type": "SESSION_STARTED",
+    "ts": 1760000000000,
+    "payload": {},
+    "expected_canonical": "{}",
+    "expected_hash": "fc2ef3c9b93d943976e405ee676aa92bf7d0f6283e00320776365fb20a10d2fe"
+  },
+  {
+    "description": "Nested payload with key sorting",
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "id": "0192f0c4-0000-7000-8000-000000000003",
+    "session_id": "0192f0c4-0000-7000-8000-000000000002",
+    "seq": 2,
+    "type": "FOCUS_LOST",
+    "ts": 1760000001000,
+    "payload": {
+      "to": {
+        "pid": 1234,
+        "process": "notepad.exe",
+        "title": "Untitled"
+      }
+    },
+    "expected_canonical": "{\"to\":{\"pid\":1234,\"process\":\"notepad.exe\",\"title\":\"Untitled\"}}",
+    "expected_hash": "5c8e40d6f22975a6da0b88c55fd86d74938422f596da46a165fac80c522ecded"
+  },
+  {
+    "description": "Negative numbers",
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "id": "0192f0c4-0000-7000-8000-000000000004",
+    "session_id": "0192f0c4-0000-7000-8000-000000000002",
+    "seq": 3,
+    "type": "SYSTEM_TIME_CHANGED",
+    "ts": 1760000002000,
+    "payload": {
+      "delta_ms": -300000
+    },
+    "expected_canonical": "{\"delta_ms\":-300000}",
+    "expected_hash": "85a3969fd897c78b77bd2e25661f51cd409af5ad41214a10c88cfdc015109dd8"
+  },
+  {
+    "description": "Unicode Vietnamese text",
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "id": "0192f0c4-0000-7000-8000-000000000005",
+    "session_id": "0192f0c4-0000-7000-8000-000000000002",
+    "seq": 4,
+    "type": "FOCUS_LOST",
+    "ts": 1760000003000,
+    "payload": {
+      "to": {
+        "process": "chrome.exe",
+        "title": "Học phần Cấu trúc Dữ liệu – Học kỳ I"
+      }
+    },
+    "expected_canonical": "{\"to\":{\"process\":\"chrome.exe\",\"title\":\"Học phần Cấu trúc Dữ liệu – Học kỳ I\"}}",
+    "expected_hash": "0d357001bdfea9316f532f2ff09b58d90a89daefff7e8aa82994d58fe2ee60ae"
+  },
+  {
+    "description": "Special characters requiring JSON escape",
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "id": "0192f0c4-0000-7000-8000-000000000006",
+    "session_id": "0192f0c4-0000-7000-8000-000000000002",
+    "seq": 5,
+    "type": "PAGE_NAVIGATED",
+    "ts": 1760000004000,
+    "payload": {
+      "href": "http://example.com/path?q=a&b=c#frag"
+    },
+    "expected_canonical": "{\"href\":\"http://example.com/path?q=a&b=c#frag\"}",
+    "expected_hash": "f20cdee4c9e4db8e557b6e09c921bbed83db79c9a255fbd1fff92287808f9be1"
+  },
+  {
+    "description": "Reversed key order (must be sorted in canonical)",
+    "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "id": "0192f0c4-0000-7000-8000-000000000007",
+    "session_id": "0192f0c4-0000-7000-8000-000000000002",
+    "seq": 6,
+    "type": "USB_DEVICE_ATTACHED",
+    "ts": 1760000005000,
+    "payload": {
+      "vid": "0x1234",
+      "pid": "0x5678",
+      "name": "USB Drive",
+      "class": "mass_storage"
+    },
+    "expected_canonical": "{\"class\":\"mass_storage\",\"name\":\"USB Drive\",\"pid\":\"0x5678\",\"vid\":\"0x1234\"}",
+    "expected_hash": "bf4f719096d9816ee3af979ef5094d9cf4a3fb97eb2cc491574328f9f6cb3b98"
+  }
+]
