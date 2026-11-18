@@ -1,0 +1,5 @@
+{
+  "server_base_url": "http://127.0.0.1:8787",
+  "allow_insecure_loopback": true,
+  "log_level": "info"
+}

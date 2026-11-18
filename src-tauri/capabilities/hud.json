@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "hud-capability",
+  "description": "Capability for the HUD child webview (40px bar during exam)",
+  "webviews": ["hud"],
+  "permissions": [
+    "core:event:default"
+  ]
+}
