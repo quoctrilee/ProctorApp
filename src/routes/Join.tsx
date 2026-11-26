@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useAppStore } from "@/store";
 import vi from "@/i18n/vi";
 
@@ -21,9 +22,25 @@ function Join() {
   const setSession = useAppStore((s) => s.setSession);
   const devMode = useAppStore((s) => s.devMode);
   const [code, setCode] = useState("");
+  const [studentName, setStudentName] = useState("");
   const [studentId, setStudentId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  // Listen for deep link events
+  useEffect(() => {
+    const unlisten = listen<string>("deep-link", (event) => {
+      const examCode = event.payload;
+      if (examCode && examCode.length > 0) {
+        setCode(examCode);
+        setError(null);
+      }
+    });
+
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -32,14 +49,14 @@ function Join() {
     try {
       const info = await invoke<SessionInfo>("session_join", {
         examCode: code.trim(),
+        studentName: studentName.trim(),
         studentId: studentId.trim(),
-        consentGiven: false, // consent screen follows
       });
       // Store partial session info, navigate to consent
       setSession({
         sessionId: info.session_id,
         examTitle: info.exam_title,
-        studentName: info.student_name,
+        studentName: info.student_name || studentName.trim(),
         studentId: studentId.trim(),
         state: "JOINED",
         endsAt: info.ends_at_ms,
@@ -47,8 +64,17 @@ function Join() {
       });
       navigate("/consent");
     } catch (err) {
-      const errObj = err as { code?: string; message?: string };
-      const code_key = errObj?.code ?? "NETWORK";
+      let errObj: { code?: string; message?: string } = {};
+      if (typeof err === "string") {
+        try {
+          errObj = JSON.parse(err);
+        } catch {
+          errObj = { message: err };
+        }
+      } else if (err && typeof err === "object") {
+        errObj = err as { code?: string; message?: string };
+      }
+      const code_key = errObj.code ?? "NETWORK";
       const msg =
         vi.join.errors[code_key as keyof typeof vi.join.errors] ??
         errObj?.message ??
@@ -74,6 +100,18 @@ function Join() {
               maxLength={64}
               required
               className="w-full px-3 py-2 border rounded-lg dark:bg-gray-800 dark:border-gray-700 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">{vi.join.studentName}</label>
+            <input
+              type="text"
+              value={studentName}
+              onChange={(e) => setStudentName(e.target.value)}
+              placeholder={vi.join.studentNamePlaceholder}
+              maxLength={64}
+              required
+              className="w-full px-4 py-2 border rounded-lg"
             />
           </div>
           <div>

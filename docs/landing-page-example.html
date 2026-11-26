@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tham gia kỳ thi - ProctorApp</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        
+        .container {
+            background: white;
+            border-radius: 16px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            max-width: 500px;
+            width: 100%;
+            padding: 40px;
+            text-align: center;
+        }
+        
+        .icon {
+            width: 80px;
+            height: 80px;
+            margin: 0 auto 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border-radius: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 40px;
+        }
+        
+        h1 {
+            font-size: 28px;
+            color: #1a202c;
+            margin-bottom: 12px;
+        }
+        
+        .exam-code {
+            display: inline-block;
+            background: #f7fafc;
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 24px;
+            font-weight: bold;
+            color: #667eea;
+            margin: 20px 0;
+            letter-spacing: 2px;
+        }
+        
+        .status {
+            margin: 24px 0;
+            padding: 16px;
+            border-radius: 8px;
+            font-size: 14px;
+        }
+        
+        .status.checking {
+            background: #fff5e6;
+            color: #d97706;
+        }
+        
+        .status.not-installed {
+            background: #fef2f2;
+            color: #dc2626;
+        }
+        
+        .status.opening {
+            background: #ecfdf5;
+            color: #059669;
+        }
+        
+        .btn {
+            display: inline-block;
+            padding: 14px 32px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 600;
+            text-decoration: none;
+            transition: all 0.3s;
+            cursor: pointer;
+            border: none;
+            margin: 8px;
+        }
+        
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(102, 126, 234, 0.4);
+        }
+        
+        .btn-secondary {
+            background: #e2e8f0;
+            color: #4a5568;
+        }
+        
+        .btn-secondary:hover {
+            background: #cbd5e0;
+        }
+        
+        .hidden {
+            display: none !important;
+        }
+        
+        .spinner {
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #667eea;
+            border-radius: 50%;
+            width: 24px;
+            height: 24px;
+            animation: spin 1s linear infinite;
+            display: inline-block;
+            margin-right: 8px;
+            vertical-align: middle;
+        }
+        
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        
+        .footer {
+            margin-top: 32px;
+            font-size: 12px;
+            color: #718096;
+        }
+        
+        .platform-info {
+            margin-top: 16px;
+            padding: 12px;
+            background: #f7fafc;
+            border-radius: 8px;
+            font-size: 13px;
+            color: #4a5568;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="icon">📝</div>
+        <h1>Tham gia kỳ thi</h1>
+        
+        <div class="exam-code" id="examCode">Đang tải...</div>
+        
+        <!-- Status messages -->
+        <div id="statusChecking" class="status checking">
+            <div class="spinner"></div>
+            Đang kiểm tra ứng dụng...
+        </div>
+        
+        <div id="statusOpening" class="status opening hidden">
+            ✓ Đang mở ProctorApp...
+        </div>
+        
+        <div id="statusNotInstalled" class="status not-installed hidden">
+            ⚠ Bạn cần cài đặt ProctorApp trước khi tham gia thi
+        </div>
+        
+        <!-- Action buttons -->
+        <div id="actionsOpening" class="hidden">
+            <p style="color: #718096; margin-bottom: 16px;">
+                Nếu ứng dụng không tự động mở, hãy nhấn nút bên dưới:
+            </p>
+            <a href="#" id="btnRetry" class="btn btn-primary">Mở lại ProctorApp</a>
+        </div>
+        
+        <div id="actionsDownload" class="hidden">
+            <a href="#" id="btnDownload" class="btn btn-primary">
+                Tải ProctorApp
+            </a>
+            <p style="margin-top: 16px; font-size: 14px; color: #718096;">
+                Sau khi cài đặt xong, quay lại trang này và nhấn:
+            </p>
+            <a href="#" id="btnOpen" class="btn btn-secondary">Mở ProctorApp</a>
+        </div>
+        
+        <div class="platform-info" id="platformInfo"></div>
+        
+        <div class="footer">
+            <p>ProctorApp - Hệ thống giám sát thi</p>
+            <p>Trường Đại học Công nghệ Thông tin và Truyền thông Việt - Hàn</p>
+        </div>
+    </div>
+
+    <script>
+        // Extract exam code from URL
+        function getExamCode() {
+            const pathParts = window.location.pathname.split('/');
+            const joinIndex = pathParts.indexOf('join');
+            if (joinIndex !== -1 && pathParts.length > joinIndex + 1) {
+                return pathParts[joinIndex + 1];
+            }
+            // Fallback: check query param
+            const urlParams = new URLSearchParams(window.location.search);
+            return urlParams.get('code') || 'UNKNOWN';
+        }
+
+        // Detect OS
+        function detectOS() {
+            const userAgent = window.navigator.userAgent.toLowerCase();
+            if (userAgent.indexOf('win') !== -1) return 'windows';
+            if (userAgent.indexOf('mac') !== -1) return 'macos';
+            if (userAgent.indexOf('linux') !== -1) return 'linux';
+            return 'unknown';
+        }
+
+        // Get download URL based on OS
+        function getDownloadUrl(os) {
+            // TODO: Replace with actual download URLs
+            const baseUrl = 'https://proctor.vku.edu.vn/downloads';
+            switch (os) {
+                case 'windows':
+                    return `${baseUrl}/ProctorApp-Setup.exe`;
+                case 'macos':
+                    return `${baseUrl}/ProctorApp.dmg`;
+                case 'linux':
+                    return `${baseUrl}/ProctorApp.AppImage`;
+                default:
+                    return baseUrl;
+            }
+        }
+
+        // Try to open deep link
+        function tryOpenApp(examCode) {
+            const deepLink = `proctor://join/${examCode}`;
+            window.location.href = deepLink;
+        }
+
+        // Check if app is installed (heuristic)
+        function checkAppInstalled(examCode, callback) {
+            // Try to open the deep link
+            tryOpenApp(examCode);
+            
+            // Wait 2 seconds and check if we're still on this page
+            setTimeout(() => {
+                // If page is still visible, app is likely not installed
+                if (!document.hidden) {
+                    callback(false);
+                } else {
+                    callback(true);
+                }
+            }, 2000);
+            
+            // Also listen for visibility change
+            let visibilityTimeout;
+            const handleVisibilityChange = () => {
+                if (document.hidden) {
+                    clearTimeout(visibilityTimeout);
+                    callback(true);
+                    document.removeEventListener('visibilitychange', handleVisibilityChange);
+                }
+            };
+            document.addEventListener('visibilitychange', handleVisibilityChange);
+            
+            // Clean up listener after 3 seconds
+            visibilityTimeout = setTimeout(() => {
+                document.removeEventListener('visibilitychange', handleVisibilityChange);
+            }, 3000);
+        }
+
+        // UI state management
+        function showState(state) {
+            // Hide all status messages
+            document.getElementById('statusChecking').classList.add('hidden');
+            document.getElementById('statusOpening').classList.add('hidden');
+            document.getElementById('statusNotInstalled').classList.add('hidden');
+            document.getElementById('actionsOpening').classList.add('hidden');
+            document.getElementById('actionsDownload').classList.add('hidden');
+            
+            // Show relevant state
+            if (state === 'checking') {
+                document.getElementById('statusChecking').classList.remove('hidden');
+            } else if (state === 'opening') {
+                document.getElementById('statusOpening').classList.remove('hidden');
+                document.getElementById('actionsOpening').classList.remove('hidden');
+            } else if (state === 'not-installed') {
+                document.getElementById('statusNotInstalled').classList.remove('hidden');
+                document.getElementById('actionsDownload').classList.remove('hidden');
+            }
+        }
+
+        // Initialize
+        (function init() {
+            const examCode = getExamCode();
+            const os = detectOS();
+            
+            // Display exam code
+            document.getElementById('examCode').textContent = examCode;
+            
+            // Display platform info
+            const osNames = {
+                windows: 'Windows',
+                macos: 'macOS',
+                linux: 'Linux',
+                unknown: 'Không xác định'
+            };
+            document.getElementById('platformInfo').textContent = 
+                `Hệ điều hành: ${osNames[os] || 'Không xác định'}`;
+            
+            // Set download button
+            const downloadUrl = getDownloadUrl(os);
+            document.getElementById('btnDownload').href = downloadUrl;
+            
+            // Set button handlers
+            document.getElementById('btnRetry').addEventListener('click', (e) => {
+                e.preventDefault();
+                tryOpenApp(examCode);
+            });
+            
+            document.getElementById('btnOpen').addEventListener('click', (e) => {
+                e.preventDefault();
+                showState('checking');
+                checkAppInstalled(examCode, (installed) => {
+                    if (installed) {
+                        showState('opening');
+                    } else {
+                        showState('not-installed');
+                    }
+                });
+            });
+            
+            // Auto-check on load
+            checkAppInstalled(examCode, (installed) => {
+                if (installed) {
+                    showState('opening');
+                } else {
+                    showState('not-installed');
+                }
+            });
+        })();
+    </script>
+</body>
+</html>

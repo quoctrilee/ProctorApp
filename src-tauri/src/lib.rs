@@ -15,6 +15,28 @@ use app_state::AppState;
 use config::AppConfig;
 use tauri::Manager;
 
+/// Parse deep link URL to extract exam code
+/// Supports: proctor://join/EXAM-123, proctor://EXAM-123
+fn parse_deep_link(url: &str) -> Option<String> {
+    if !url.starts_with("proctor://") {
+        return None;
+    }
+    
+    let path = url.strip_prefix("proctor://").unwrap_or("");
+    let code = path
+        .strip_prefix("join/")
+        .or(Some(path))
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_string();
+    
+    if code.is_empty() || code.len() > 64 {
+        return None;
+    }
+    
+    Some(code)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Setup logging
@@ -61,13 +83,33 @@ pub fn run() {
     let app_state = AppState::new(config, data_dir);
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Bring existing window to front when user tries to open a second instance
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_focus();
                 let _ = window.unminimize();
             }
+            
+            // Handle deep link when app is already running
+            if let Some(url) = args.first() {
+                if let Some(code) = parse_deep_link(url) {
+                    tracing::info!("Deep link received while running: {}", code);
+                    let _ = window.emit("deep-link", code);
+                }
+            }
         }))
+        .setup(|app| {
+            // Handle deep link on first launch
+            if let Some(url) = std::env::args().nth(1) {
+                if let Some(code) = parse_deep_link(&url) {
+                    tracing::info!("Deep link received on launch: {}", code);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit("deep-link", code);
+                    }
+                }
+            }
+            Ok(())
+        })
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::app::app_get_info,
