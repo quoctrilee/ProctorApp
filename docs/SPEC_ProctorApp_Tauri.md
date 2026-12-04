@@ -853,6 +853,7 @@ Mục tiêu: cài đặt **đầy đủ** giao thức ở mục 7, đủ để a
 | `DEMO-1234` | Hợp lệ 60 phút; `exam.url = http://127.0.0.1:8787/demo-exam`; policy mặc định với `allowed_origins=["http://127.0.0.1:8787"]` |
 | `STRICT-0001` | Như trên nhưng `require_single_display=true`, `refuse_on_vm=true`, `new_window="block"` |
 | `SHORT-0001` | Kết thúc sau 3 phút (kiểm thử tự hết giờ) |
+| `SURVEY-0001` | Mở trực tiếp Google Form khảo sát SmartFarm (không dùng trang HTML giả) |
 | `EXPIRED-0000` | `410 SESSION_EXPIRED` |
 | `ENDED-0000` | `410 SESSION_ENDED` |
 | bất kỳ mã khác | `404 INVALID_CODE` |

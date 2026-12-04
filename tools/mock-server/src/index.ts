@@ -1,6 +1,5 @@
 import Fastify from "fastify";
 import { WebSocketServer } from "ws";
-import { createServer } from "http";
 import { store } from "./store.js";
 import {
   JoinRequestSchema,
@@ -59,7 +58,7 @@ function getAuthSession(req: { headers: { authorization?: string } }) {
 }
 
 const app = Fastify({ logger: false });
-const httpServer = createServer(app.server as never);
+const httpServer = app.server;
 const wss = new WebSocketServer({ noServer: true });
 
 // ─── Health ───────────────────────────────────────────────────────────────────
@@ -101,6 +100,7 @@ app.post("/api/v1/sessions/join", async (req, reply) => {
       ws_url: session.ws_url,
       chain_seed: session.chain_seed,
       server_time_ms: Date.now(),
+      heartbeat_interval_ms: session.heartbeat_interval_ms,
       exam: session.exam,
       student: { name: session.student_name, student_id: session.student_id },
       policy: session.policy,
@@ -108,6 +108,11 @@ app.post("/api/v1/sessions/join", async (req, reply) => {
   } catch (err) {
     if (err instanceof Error && err.message === "INVALID_CODE") {
       return reply.status(404).send({ error: { code: "INVALID_CODE", message: "Mã phiên không đúng" } });
+    }
+    if (err instanceof Error && err.message === "ACTIVE_ON_OTHER_DEVICE") {
+      return reply.status(409).send({
+        error: { code: "ACTIVE_ON_OTHER_DEVICE", message: "Tài khoản đang hoạt động trên thiết bị khác" },
+      });
     }
     throw err;
   }
@@ -336,6 +341,6 @@ httpServer.listen(PORT, "127.0.0.1", () => {
   console.log(`   WS:   ws://127.0.0.1:${PORT}/ws/v1`);
   console.log(`   Live: http://127.0.0.1:${PORT}/mock/live`);
   console.log(`   Demo: http://127.0.0.1:${PORT}/demo-exam\n`);
-  console.log("Seed codes: DEMO-1234, STRICT-0001, SHORT-0001");
+  console.log("Seed codes: DEMO-1234, STRICT-0001, SHORT-0001, SURVEY-0001");
   console.log("Error codes: EXPIRED-0000, ENDED-0000\n");
 });

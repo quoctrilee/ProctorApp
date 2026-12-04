@@ -77,7 +77,7 @@ const DEFAULT_POLICY: Record<string, unknown> = {
   },
 };
 
-type SeedCode = "DEMO-1234" | "STRICT-0001" | "SHORT-0001";
+type SeedCode = "DEMO-1234" | "STRICT-0001" | "SHORT-0001" | "SURVEY-0001";
 
 const SEED_CONFIGS: Record<SeedCode, { exam: Partial<ExamInfo>; policy?: Record<string, unknown> }> = {
   "DEMO-1234": {
@@ -116,6 +116,29 @@ const SEED_CONFIGS: Record<SeedCode, { exam: Partial<ExamInfo>; policy?: Record<
       ends_at: Date.now() + 3 * 60 * 1000,
     },
   },
+  "SURVEY-0001": {
+    exam: {
+      title: "Khảo sát Trải nghiệm Người dùng (UI/UX) – Sàn TMĐT Nông Sản SmartFarm",
+      url: "https://docs.google.com/forms/d/e/1FAIpQLSeedfQ_dl8qX8Edlyoh_UizVb6vIy9jCpAJzMInuUV4mPxaEg/viewform",
+      starts_at: null,
+      ends_at: null,
+    },
+    policy: {
+      ...DEFAULT_POLICY,
+      navigation: {
+        ...(DEFAULT_POLICY.navigation as Record<string, unknown>),
+        // Allow Google Form + Google login flow
+        allowed_origins: [
+          "https://docs.google.com",
+          "https://accounts.google.com",
+          "https://accounts.google.com.vn",
+          "https://www.google.com",
+          "https://ssl.gstatic.com",
+          "https://apis.google.com",
+        ],
+      },
+    },
+  },
 };
 
 /** In-memory session store */
@@ -135,6 +158,19 @@ export class SessionStore {
     base_url: string;
   }): SessionRecord {
     const { code, student_name, student_id, machine_id, dev_mode, base_url } = params;
+
+    const existingStudentId = this.studentIndex.get(student_id);
+    if (existingStudentId) {
+      const existing = this.sessions.get(existingStudentId);
+      if (
+        existing &&
+        existing.code === code &&
+        existing.state === "active" &&
+        existing.machine_id !== machine_id
+      ) {
+        throw new Error("ACTIVE_ON_OTHER_DEVICE");
+      }
+    }
 
     // Idempotent: same code + machine_id -> return existing session with new token
     const existingId = this.codeIndex.get(`${code}:${machine_id}`);

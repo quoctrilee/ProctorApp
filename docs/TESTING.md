@@ -50,6 +50,7 @@ Thực hiện trên máy Windows thật, không Dev Mode.
 | 7 | Copy/paste, chuột phải, in, kéo thả file trên /demo-exam | Bị chặn bởi init_script trong webview | Bridge |
 | 8 | Bấm liên kết ra example.com, window.open, tải file | Bị chặn bởi origin whitelist | OriginMatcher |
 | 9 | Mở target=_blank cùng origin | Điều hướng trong cùng view | WebView handler |
+| 9a | Join mã `SURVEY-0001` | Mở trực tiếp Google Form khảo sát SmartFarm từ mock server | Không cần trang HTML giả |
 | 10 | Chỉnh đồng hồ hệ thống lùi 10 phút | Phát hiện CLOCK_DRIFT | Time monitor |
 | 11 | Ngắt mạng 1 phút rồi nối lại | Chuyển sang HTTP fallback, sau đó tự hồi phục WS | SyncService + Backoff |
 | 12 | Kill process trong lúc thi, mở lại | Hiện màn hình Recovery, hỏi resume/discard | Recovery route |
