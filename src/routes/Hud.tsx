@@ -1,54 +1,104 @@
 import { useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "@/store";
 import vi from "@/i18n/vi";
 
+interface RawSnapshot {
+  session_id: string;
+  state: string;
+  exam?: { title?: string; ends_at?: number | null };
+  student?: { id?: string; name?: string };
+  started_at?: number | null;
+}
+
+interface RawSyncStatus {
+  connection: "offline" | "connecting" | "online" | "http_fallback";
+  pending: number;
+  last_ack_at: number | null;
+  last_error: string | null;
+}
+
+type FinishStep = "idle" | "confirm1" | "confirm2" | "submitting";
+
+function formatClock(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 function Hud() {
+  const devMode = useAppStore((s) => s.devMode);
   const syncStatus = useAppStore((s) => s.syncStatus);
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const session = useAppStore((s) => s.session);
+  const setSession = useAppStore((s) => s.setSession);
   const notices = useAppStore((s) => s.notices);
+  const addNotice = useAppStore((s) => s.addNotice);
   const removeNotice = useAppStore((s) => s.removeNotice);
   const warningCount = useAppStore((s) => s.warningCount);
 
-  const [showExitModal, setShowExitModal] = useState(false);
+  const [finishStep, setFinishStep] = useState<FinishStep>("idle");
+  const [showExitInput, setShowExitInput] = useState(false);
   const [exitCode, setExitCode] = useState("");
   const [exitError, setExitError] = useState("");
+  const [clockText, setClockText] = useState("");
 
+  // Hydrate session snapshot + sync status in this child webview on mount
   useEffect(() => {
-    // Listen to Tauri events
-    const unlisten: Array<() => void> = [];
+    invoke<RawSnapshot | null>("session_get_snapshot")
+      .then((snap) => {
+        if (snap) {
+          setSession({
+            sessionId: snap.session_id,
+            examTitle: snap.exam?.title ?? "ProctorApp",
+            studentName: snap.student?.name ?? "",
+            studentId: snap.student?.id ?? "",
+            state: (snap.state as "IN_PROGRESS") ?? "IN_PROGRESS",
+            endsAt: snap.exam?.ends_at ?? null,
+            startedAt: snap.started_at ?? Date.now(),
+          });
+        }
+      })
+      .catch(() => {});
 
-    listen<{ connection: string; pending: number; last_ack_at: number | null; last_error: string | null }>(
-      "sync-status",
-      (ev) => {
-        const p = ev.payload;
+    invoke<RawSyncStatus>("sync_get_status")
+      .then((st) => {
         setSyncStatus({
-          connection: p.connection as "offline" | "connecting" | "online" | "http_fallback",
-          pending: p.pending,
-          lastAckAt: p.last_ack_at,
-          lastError: p.last_error,
+          connection: st.connection,
+          pending: Number(st.pending ?? 0),
+          lastAckAt: st.last_ack_at,
+          lastError: st.last_error,
         });
+      })
+      .catch(() => {});
+  }, [setSession, setSyncStatus]);
+
+  // Live countdown / elapsed timer
+  useEffect(() => {
+    const update = () => {
+      if (session?.endsAt && session.endsAt > 0) {
+        setClockText(formatClock(session.endsAt - Date.now()));
+      } else if (session?.startedAt) {
+        setClockText(formatClock(Date.now() - session.startedAt));
+      } else {
+        setClockText("");
       }
-    ).then((u) => unlisten.push(u)).catch(() => {});
-
-    listen<{ text: string; level: string; sticky: boolean }>("hud-notice", (ev) => {
-      useAppStore.getState().addNotice({
-        id: String(Date.now()),
-        text: ev.payload.text,
-        level: ev.payload.level as "info" | "warning" | "critical",
-        sticky: ev.payload.sticky,
-      });
-    }).then((u) => unlisten.push(u)).catch(() => {});
-
-    return () => unlisten.forEach((u) => u());
-  }, [setSyncStatus]);
+    };
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, [session?.endsAt, session?.startedAt]);
 
   const syncColor =
-    syncStatus.connection === "online" ? "text-green-400"
-    : syncStatus.connection === "connecting" ? "text-yellow-400"
-    : "text-red-400";
+    syncStatus.connection === "online" || syncStatus.connection === "http_fallback"
+      ? "text-green-400"
+      : syncStatus.connection === "connecting"
+      ? "text-yellow-400"
+      : "text-red-400";
 
   const handleReload = async () => {
     try {
@@ -58,121 +108,170 @@ function Hud() {
     }
   };
 
-  const handleFinish = async () => {
-    if (!confirm(vi.hud.confirmFinish)) return;
-    if (!confirm(vi.hud.confirmFinish2)) return;
+  const handleFinishSubmit = async () => {
+    setFinishStep("submitting");
     try {
       await invoke("session_finish");
     } catch (err) {
       console.error("session_finish:", err);
+      setFinishStep("idle");
+      addNotice({
+        id: "finish-err",
+        level: "critical",
+        text: "Không thể kết thúc phiên: " + String(err),
+      });
     }
   };
 
   const handleEmergencyExit = async () => {
     try {
       await invoke("emergency_exit", { code: exitCode });
-      setShowExitModal(false);
+      setShowExitInput(false);
     } catch {
-      setExitError("Mã thoát khẩn cấp không đúng");
+      setExitError("Mã sai");
     }
   };
 
   return (
-    <>
-      <div className="fixed inset-x-0 top-0 h-10 flex items-center justify-between px-4 bg-gray-900 text-white text-xs z-50 select-none">
-        {/* Left: session info */}
-        <div className="flex items-center gap-3">
-          <span className="font-semibold truncate max-w-48">{session?.examTitle ?? "ProctorApp"}</span>
-          <span className="text-gray-400 truncate max-w-32">{session?.studentName}</span>
-          {warningCount > 0 && (
-            <span className="text-amber-400 font-medium">⚠ {warningCount} {vi.hud.warnings}</span>
-          )}
-        </div>
-
-        {/* Center: notices */}
-        <div className="flex items-center gap-2 flex-1 justify-center px-4">
-          {notices.slice(-2).map((n) => (
-            <div
-              key={n.id}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium ${
-                n.level === "critical" ? "bg-red-700 text-white animate-pulse" : n.level === "warning" ? "bg-amber-600 text-white" : "bg-blue-700 text-white"
-              }`}
-            >
-              <span>{n.text}</span>
-              {!n.sticky && (
-                <button onClick={() => removeNotice(n.id)} className="ml-1 opacity-70 hover:opacity-100">×</button>
-              )}
-            </div>
-          ))}
-        </div>
-
-        {/* Right: sync status + reload + finish + emergency menu */}
-        <div className="flex items-center gap-3">
-          <span className={`font-medium ${syncColor}`}>
-            {syncStatus.connection === "online" ? vi.hud.online
-             : syncStatus.connection === "connecting" ? vi.hud.sending
-             : vi.hud.offline}
-            {syncStatus.pending > 0 && ` (${syncStatus.pending})`}
+    <div className="fixed inset-0 h-10 flex items-center justify-between px-4 bg-gray-900 text-white text-xs select-none overflow-hidden">
+      {/* Left: session info */}
+      <div className="flex items-center gap-3 shrink-0">
+        {devMode && (
+          <span className="px-1.5 py-0.5 rounded bg-orange-600 text-[10px] font-bold tracking-wider">
+            DEV
           </span>
-
-          <button
-            onClick={handleReload}
-            title={vi.hud.reload}
-            className="px-2.5 py-1 bg-gray-700 hover:bg-gray-600 rounded text-xs font-medium transition"
-          >
-            {vi.hud.reload}
-          </button>
-
-          <button
-            onClick={handleFinish}
-            className="px-2.5 py-1 bg-red-700 hover:bg-red-600 rounded text-xs font-medium transition"
-          >
-            {vi.hud.finish}
-          </button>
-
-          <button
-            onClick={() => { setShowExitModal(true); setExitError(""); setExitCode(""); }}
-            title={vi.hud.emergencyExit}
-            className="px-1.5 py-1 text-gray-400 hover:text-white rounded text-xs"
-          >
-            ⋮
-          </button>
-        </div>
+        )}
+        <span className="font-semibold truncate max-w-48">{session?.examTitle ?? "ProctorApp"}</span>
+        {session?.studentName && (
+          <span className="text-gray-400 truncate max-w-32">{session.studentName}</span>
+        )}
+        {clockText && (
+          <span className="font-mono font-bold text-emerald-400">{clockText}</span>
+        )}
+        {warningCount > 0 && (
+          <span className="text-amber-400 font-medium">⚠ {warningCount} {vi.hud.warnings}</span>
+        )}
       </div>
 
-      {/* Emergency exit dialog */}
-      {showExitModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl p-5 max-w-sm w-full shadow-2xl text-gray-900 dark:text-gray-100 space-y-4">
-            <h3 className="font-bold text-base text-red-600 dark:text-red-400">{vi.hud.emergencyExit}</h3>
-            <p className="text-xs text-gray-600 dark:text-gray-300">{vi.hud.emergencyCode}</p>
+      {/* Center: notices */}
+      <div className="flex items-center gap-2 flex-1 justify-center px-3 min-w-0">
+        {notices.slice(-2).map((n) => (
+          <div
+            key={n.id}
+            className={`flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-medium truncate ${
+              n.level === "critical"
+                ? "bg-red-700 text-white animate-pulse"
+                : n.level === "warning"
+                ? "bg-amber-600 text-white"
+                : "bg-blue-700 text-white"
+            }`}
+          >
+            <span className="truncate">{n.text}</span>
+            {!n.sticky && (
+              <button onClick={() => removeNotice(n.id)} className="ml-1 opacity-70 hover:opacity-100">×</button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {/* Right: sync status + controls (inline confirmation so nothing clips in 40px HUD) */}
+      <div className="flex items-center gap-2 shrink-0">
+        <span className={`font-medium ${syncColor}`}>
+          {syncStatus.connection === "online" || syncStatus.connection === "http_fallback"
+            ? vi.hud.online
+            : syncStatus.connection === "connecting"
+            ? vi.hud.sending
+            : vi.hud.offline}
+          {syncStatus.pending > 0 && ` (${syncStatus.pending})`}
+        </span>
+
+        {showExitInput ? (
+          <div className="flex items-center gap-1.5 bg-gray-800 px-2 py-0.5 rounded border border-gray-700">
             <input
               type="password"
               value={exitCode}
-              onChange={(e) => setExitCode(e.target.value)}
-              placeholder="••••••"
-              className="w-full px-3 py-2 border rounded-lg text-sm bg-gray-50 dark:bg-gray-700 dark:border-gray-600"
+              onChange={(e) => { setExitCode(e.target.value); setExitError(""); }}
+              placeholder={vi.hud.emergencyCode}
+              className="w-28 px-1.5 py-0.5 rounded bg-gray-900 text-white text-xs border border-gray-600 focus:outline-none"
               autoFocus
+              onKeyDown={(e) => { if (e.key === "Enter") handleEmergencyExit(); if (e.key === "Escape") setShowExitInput(false); }}
             />
-            {exitError && <p className="text-xs text-red-600">{exitError}</p>}
-            <div className="flex justify-end gap-2">
+            {exitError && <span className="text-red-400">{exitError}</span>}
+            <button
+              onClick={handleEmergencyExit}
+              className="px-2 py-0.5 bg-red-600 hover:bg-red-500 rounded font-medium"
+            >
+              OK
+            </button>
+            <button
+              onClick={() => setShowExitInput(false)}
+              className="px-1.5 py-0.5 bg-gray-700 hover:bg-gray-600 rounded"
+            >
+              Hủy
+            </button>
+          </div>
+        ) : finishStep !== "idle" ? (
+          <div className="flex items-center gap-1.5 bg-red-950/90 border border-red-600 px-2 py-0.5 rounded">
+            <span className="text-red-200 font-medium">
+              {finishStep === "confirm1"
+                ? "Nộp bài & kết thúc?"
+                : finishStep === "confirm2"
+                ? "Không thể hoàn tác!"
+                : "Đang kết thúc..."}
+            </span>
+            {finishStep === "confirm1" && (
               <button
-                onClick={() => setShowExitModal(false)}
-                className="px-3 py-1.5 text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg"
+                onClick={() => setFinishStep("confirm2")}
+                className="px-2 py-0.5 bg-amber-600 hover:bg-amber-500 rounded font-semibold"
+              >
+                Tiếp tục
+              </button>
+            )}
+            {finishStep === "confirm2" && (
+              <button
+                onClick={handleFinishSubmit}
+                className="px-2 py-0.5 bg-red-600 hover:bg-red-500 rounded font-semibold"
+              >
+                Xác nhận kết thúc
+              </button>
+            )}
+            {finishStep !== "submitting" && (
+              <button
+                onClick={() => setFinishStep("idle")}
+                className="px-1.5 py-0.5 bg-gray-700 hover:bg-gray-600 rounded"
               >
                 Hủy
               </button>
-              <button
-                onClick={handleEmergencyExit}
-                className="px-3 py-1.5 text-xs bg-red-600 hover:bg-red-700 text-white font-medium rounded-lg"
-              >
-                Xác nhận
-              </button>
-            </div>
+            )}
           </div>
-        </div>
-      )}
-    </>
+        ) : (
+          <>
+            <button
+              onClick={handleReload}
+              title={vi.hud.reload}
+              className="px-2.5 py-1 bg-gray-700 hover:bg-gray-600 rounded text-xs font-medium transition"
+            >
+              {vi.hud.reload}
+            </button>
+
+            <button
+              onClick={() => setFinishStep("confirm1")}
+              className="px-2.5 py-1 bg-red-700 hover:bg-red-600 rounded text-xs font-medium transition"
+            >
+              {vi.hud.finish}
+            </button>
+
+            <button
+              onClick={() => { setShowExitInput(true); setExitError(""); setExitCode(""); }}
+              title={vi.hud.emergencyExit}
+              className="px-1.5 py-1 text-gray-400 hover:text-white rounded text-xs"
+            >
+              ⋮
+            </button>
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 

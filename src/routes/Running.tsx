@@ -1,28 +1,20 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "@/store";
 import vi from "@/i18n/vi";
 
 function Running() {
   const navigate = useNavigate();
   const session = useAppStore((s) => s.session);
+  const sessionState = useAppStore((s) => s.sessionState);
   const syncStatus = useAppStore((s) => s.syncStatus);
   const recentEvents = useAppStore((s) => s.recentEvents);
-  const [finishing, setFinishing] = useState(false);
 
-  const handleFinish = async () => {
-    if (!confirm(vi.hud.confirmFinish)) return;
-    if (!confirm(vi.hud.confirmFinish2)) return;
-    setFinishing(true);
-    try {
-      await invoke("session_finish");
+  useEffect(() => {
+    if (sessionState === "FINISHING" || sessionState === "FINISHED") {
       navigate("/summary");
-    } catch (err) {
-      console.error("session_finish failed:", err);
-      setFinishing(false);
     }
-  };
+  }, [sessionState, navigate]);
 
   // Countdown display
   const [remaining, setRemaining] = useState<string>("");
@@ -30,14 +22,13 @@ function Running() {
     if (!session?.endsAt) return;
     const update = () => {
       const diff = session.endsAt! - Date.now();
-      if (diff <= 0) {
-        setRemaining("00:00");
-        return;
-      }
+      if (diff <= 0) { setRemaining("00:00"); return; }
       const h = Math.floor(diff / 3_600_000);
       const m = Math.floor((diff % 3_600_000) / 60_000);
       const s = Math.floor((diff % 60_000) / 1_000);
-      setRemaining(h > 0 ? `${h}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}` : `${m}:${String(s).padStart(2,"0")}`);
+      setRemaining(h > 0
+        ? `${h}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`
+        : `${m}:${String(s).padStart(2,"0")}`);
     };
     update();
     const id = setInterval(update, 1000);
@@ -50,33 +41,46 @@ function Running() {
     : "text-red-600";
 
   return (
-    <div className="flex flex-col h-full p-4 gap-4">
-      <div className="flex items-center justify-between">
-        <h1 className="text-lg font-bold">{vi.running.title}</h1>
+    <div className="flex flex-col h-full p-4 gap-4 text-sm">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b pb-3">
+        <div>
+          <h1 className="text-base font-bold">{vi.running.title}</h1>
+          {session && (
+            <p className="text-xs text-gray-500 mt-0.5">
+              {session.examTitle} — {session.studentName}
+            </p>
+          )}
+        </div>
         <div className="flex items-center gap-4">
           {remaining && (
             <span className="font-mono text-lg font-bold">{remaining}</span>
           )}
-          <span className={`text-sm ${syncColor}`}>
+          <span className={`text-xs font-medium ${syncColor}`}>
             {syncStatus.connection === "online" ? vi.hud.online
              : syncStatus.connection === "connecting" ? vi.hud.sending
              : vi.hud.offline}
-            {syncStatus.pending > 0 && ` (${syncStatus.pending})`}
+            {syncStatus.pending > 0 && ` (${syncStatus.pending} chờ)`}
           </span>
-          <button
-            onClick={handleFinish}
-            disabled={finishing}
-            className="py-1.5 px-4 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 text-sm font-medium"
-          >
-            {finishing ? "..." : vi.hud.finish}
-          </button>
         </div>
       </div>
 
+      {/* Info banner */}
+      <div className="p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg text-xs text-blue-700 dark:text-blue-300">
+        📋 Phiên thi đang chạy trong cửa sổ riêng. Thanh điều khiển phía trên cửa sổ thi
+        cho phép kết thúc phiên.
+      </div>
+
+      {/* Event log */}
       <div className="flex-1 overflow-y-auto">
-        <h2 className="text-sm font-medium text-gray-500 mb-2">{vi.running.eventLog}</h2>
+        <h2 className="text-xs font-medium text-gray-500 mb-2 uppercase tracking-wide">
+          {vi.running.eventLog}
+        </h2>
         <div className="space-y-1">
-          {[...recentEvents].reverse().slice(0, 50).map((ev) => (
+          {recentEvents.length === 0 && (
+            <p className="text-xs text-gray-400 italic">Chưa có sự kiện nào được ghi lại...</p>
+          )}
+          {[...recentEvents].reverse().slice(0, 100).map((ev) => (
             <div
               key={`${ev.seq}-${ev.ts}`}
               className={`flex items-center gap-2 text-xs p-2 rounded ${
@@ -87,9 +91,9 @@ function Running() {
                   : "bg-gray-50 dark:bg-gray-800 text-gray-600"
               }`}
             >
-              <span className="font-mono text-gray-400">#{ev.seq}</span>
-              <span className="font-medium">{ev.type}</span>
-              <span className="ml-auto text-gray-400">
+              <span className="font-mono text-gray-400 w-6 text-right">#{ev.seq}</span>
+              <span className="font-medium flex-1">{ev.type}</span>
+              <span className="text-gray-400 shrink-0">
                 {new Date(ev.ts).toLocaleTimeString("vi-VN")}
               </span>
             </div>
@@ -101,3 +105,4 @@ function Running() {
 }
 
 export default Running;
+

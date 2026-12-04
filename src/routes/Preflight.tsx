@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import vi from "@/i18n/vi";
@@ -26,9 +26,35 @@ function Preflight() {
   const navigate = useNavigate();
   const [report, setReport] = useState<PreflightReport | null>(null);
   const [loading, setLoading] = useState(true);
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const startingRef = useRef(false);
+  const autoStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const startExamOnce = async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
+    setStarting(true);
+    if (autoStartTimerRef.current) {
+      clearTimeout(autoStartTimerRef.current);
+      autoStartTimerRef.current = null;
+    }
+    try {
+      await invoke("session_start");
+      navigate("/running");
+    } catch (e) {
+      console.error("session_start error:", e);
+      setError(String(e));
+      startingRef.current = false;
+      setStarting(false);
+    }
+  };
 
   const runChecks = async () => {
+    if (autoStartTimerRef.current) {
+      clearTimeout(autoStartTimerRef.current);
+      autoStartTimerRef.current = null;
+    }
     setLoading(true);
     setError(null);
     setReport(null);
@@ -36,13 +62,8 @@ function Preflight() {
       const result = await invoke<PreflightReport>("preflight_run");
       setReport(result);
       if (result.all_passed) {
-        setTimeout(async () => {
-          try {
-            await invoke("session_start");
-          } catch (e) {
-            console.error("session_start error:", e);
-          }
-          navigate("/running");
+        autoStartTimerRef.current = setTimeout(() => {
+          void startExamOnce();
         }, 1500);
       }
     } catch (err) {
@@ -53,16 +74,16 @@ function Preflight() {
   };
 
   useEffect(() => {
-    runChecks();
+    void runChecks();
+    return () => {
+      if (autoStartTimerRef.current) {
+        clearTimeout(autoStartTimerRef.current);
+      }
+    };
   }, []);
 
-  const handleStart = async () => {
-    try {
-      await invoke("session_start");
-    } catch (e) {
-      console.error("session_start error:", e);
-    }
-    navigate("/running");
+  const handleStart = () => {
+    void startExamOnce();
   };
 
   return (
@@ -115,7 +136,7 @@ function Preflight() {
         <div className="flex gap-3">
           <button
             onClick={runChecks}
-            disabled={loading}
+            disabled={loading || starting}
             className="flex-1 py-2 px-4 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50"
           >
             {vi.preflight.recheck}
@@ -123,9 +144,10 @@ function Preflight() {
           {report?.all_passed && (
             <button
               onClick={handleStart}
-              className="flex-1 py-2 px-4 bg-green-600 text-white rounded-lg hover:bg-green-700 font-medium"
+              disabled={starting}
+              className="flex-1 py-2 px-4 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 font-medium"
             >
-              {vi.preflight.start}
+              {starting ? "..." : vi.preflight.start}
             </button>
           )}
         </div>

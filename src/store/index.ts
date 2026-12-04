@@ -38,7 +38,10 @@ interface AppState {
   devMode: boolean;
   serverBaseUrl: string;
   session: SessionInfo | null;
+  sessionState: SessionInfo["state"];
   setSession: (session: SessionInfo | null) => void;
+  setSessionState: (state: SessionInfo["state"]) => void;
+  resetSession: () => void;
   syncStatus: SyncStatus;
   setSyncStatus: (status: SyncStatus) => void;
   recentEvents: EventSummary[];
@@ -56,16 +59,35 @@ export const useAppStore = create<AppState>((set) => ({
   devMode: true,
   serverBaseUrl: "http://127.0.0.1:8787",
   session: null,
-  setSession: (session) => set({ session }),
+  sessionState: "IDLE",
+  setSession: (session) => set({ session, sessionState: session?.state ?? "IDLE" }),
+  setSessionState: (sessionState) =>
+    set((s) => ({
+      sessionState,
+      session: s.session ? { ...s.session, state: sessionState } : null,
+    })),
+  resetSession: () =>
+    set({
+      session: null,
+      sessionState: "IDLE",
+      syncStatus: { connection: "offline", pending: 0, lastAckAt: null, lastError: null },
+      recentEvents: [],
+      notices: [],
+      warningCount: 0,
+      criticalCount: 0,
+    }),
   syncStatus: { connection: "offline", pending: 0, lastAckAt: null, lastError: null },
   setSyncStatus: (syncStatus) => set({ syncStatus }),
   recentEvents: [],
   addEvent: (event) =>
-    set((state) => ({
+  set((state) => {
+    if (state.recentEvents.some((e) => e.seq === event.seq)) return state;
+    return {
       recentEvents: [...state.recentEvents.slice(-99), event],
       warningCount: state.warningCount + (event.severity === "warning" ? 1 : 0),
       criticalCount: state.criticalCount + (event.severity === "critical" ? 1 : 0),
-    })),
+    };
+  }),
   notices: [],
   addNotice: (notice) =>
     set((state) => ({ notices: [...state.notices.filter((n) => n.id !== notice.id), notice] })),
@@ -89,8 +111,8 @@ export async function initStore(): Promise<() => void> {
       devMode: info.dev_mode,
       serverBaseUrl: info.server_base_url,
     });
-  } catch {
-    // ignore — use defaults
+  } catch (error) {
+    console.warn("Failed to load app info via app_get_info:", error);
   }
 
   const unlisteners: Array<() => void> = [];
@@ -99,13 +121,12 @@ export async function initStore(): Promise<() => void> {
   try {
     const u = await listen<{ state: string }>("session-state", (ev) => {
       const state = ev.payload.state as SessionInfo["state"];
-      const session = useAppStore.getState().session;
-      if (session) {
-        useAppStore.getState().setSession({ ...session, state });
-      }
+      useAppStore.getState().setSessionState(state);
     });
     unlisteners.push(u);
-  } catch { /* ignore */ }
+  } catch (error) {
+    console.warn("Failed to listen for session-state event:", error);
+  }
 
   // Listen to sync status updates
   try {
@@ -124,7 +145,9 @@ export async function initStore(): Promise<() => void> {
       });
     });
     unlisteners.push(u);
-  } catch { /* ignore */ }
+  } catch (error) {
+    console.warn("Failed to listen for sync-status event:", error);
+  }
 
   // Listen to event-recorded (event pipeline output)
   try {
@@ -143,21 +166,25 @@ export async function initStore(): Promise<() => void> {
       });
     });
     unlisteners.push(u);
-  } catch { /* ignore */ }
+  } catch (error) {
+    console.warn("Failed to listen for event-recorded event:", error);
+  }
 
   // Listen to HUD notices
   try {
     const u = await listen<{ text: string; level: string; sticky?: boolean }>("hud-notice", (ev) => {
       const p = ev.payload;
       useAppStore.getState().addNotice({
-        id: String(Date.now()),
+        id: crypto.randomUUID(),
         text: p.text,
         level: p.level as HudNotice["level"],
         sticky: p.sticky,
       });
     });
     unlisteners.push(u);
-  } catch { /* ignore */ }
+  } catch (error) {
+    console.warn("Failed to listen for hud-notice event:", error);
+  }
 
   return () => unlisteners.forEach((u) => u());
 }
