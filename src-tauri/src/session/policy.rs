@@ -26,6 +26,8 @@ pub struct Policy {
     pub integrity_check: bool,
     /// Custom shortcut configuration JSON (null = use defaults)
     pub shortcuts: Option<serde_json::Value>,
+    /// Whether exam window content is protected from screen capture
+    pub exclude_from_capture: bool,
     /// SHA-256 hash of emergency exit code (if configured)
     pub emergency_exit_code_sha256: Option<String>,
 }
@@ -44,34 +46,79 @@ impl Default for Policy {
             vm_detect: true,
             integrity_check: true,
             shortcuts: None,
+            exclude_from_capture: true,
             emergency_exit_code_sha256: None,
         }
     }
 }
 
 impl Policy {
-    /// Parse from server JSON value
+    /// Parse from server JSON value.
+    /// Supports both flat format (lock_keyboard, clear_clipboard...)
+    /// and nested format (enforcement, navigation, monitoring...) from mock server.
     pub fn from_json(value: &serde_json::Value) -> Self {
         let default = Self::default();
-        Self {
-            lock_keyboard: value["lock_keyboard"].as_bool().unwrap_or(default.lock_keyboard),
-            clear_clipboard: value["clear_clipboard"].as_bool().unwrap_or(default.clear_clipboard),
-            block_processes: value["block_processes"].as_bool().unwrap_or(default.block_processes),
-            monitor_guard: value["monitor_guard"].as_bool().unwrap_or(default.monitor_guard),
-            usb_guard: value["usb_guard"].as_bool().unwrap_or(default.usb_guard),
-            max_monitors: value["max_monitors"].as_u64().unwrap_or(default.max_monitors as u64) as u32,
-            allowed_origins: value["allowed_origins"]
+
+        // Detect format: nested if it has "enforcement" or "navigation" key
+        let is_nested = value.get("enforcement").is_some() || value.get("navigation").is_some();
+
+        if is_nested {
+            // Nested format (mock server)
+            let enforcement = &value["enforcement"];
+            let navigation = &value["navigation"];
+            let monitoring = &value["monitoring"];
+            let preflight = &value["preflight"];
+
+            let allowed_origins = navigation["allowed_origins"]
                 .as_array()
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
-                .unwrap_or_default(),
-            process_blacklist: value["process_blacklist"]
+                .unwrap_or_default();
+
+            let process_blacklist = monitoring["process"]["rules"]
                 .as_array()
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_lowercase())).collect())
-                .unwrap_or_default(),
-            vm_detect: value["vm_detect"].as_bool().unwrap_or(default.vm_detect),
-            integrity_check: value["integrity_check"].as_bool().unwrap_or(default.integrity_check),
-            shortcuts: value.get("shortcuts").cloned(),
-            emergency_exit_code_sha256: value["emergency_exit_code_sha256"].as_str().map(|s| s.to_string()),
+                .unwrap_or_default();
+
+            Self {
+                lock_keyboard: enforcement["block_shortcuts"].as_bool().unwrap_or(default.lock_keyboard),
+                clear_clipboard: enforcement["block_clipboard_in_exam"].as_bool().unwrap_or(default.clear_clipboard),
+                block_processes: monitoring["process"]["enabled"].as_bool().unwrap_or(default.block_processes),
+                monitor_guard: monitoring["display"]["enabled"].as_bool().unwrap_or(default.monitor_guard),
+                usb_guard: monitoring["devices"]["usb"].as_bool().unwrap_or(default.usb_guard),
+                max_monitors: preflight["require_single_display"].as_bool().unwrap_or(false)
+                    .then_some(1).unwrap_or(default.max_monitors),
+                allowed_origins,
+                process_blacklist,
+                vm_detect: monitoring["vm"]["enabled"].as_bool().unwrap_or(default.vm_detect),
+                integrity_check: monitoring["time_integrity"].as_bool().unwrap_or(default.integrity_check),
+                shortcuts: enforcement.get("blocked_shortcuts").cloned(),
+                exclude_from_capture: enforcement["exclude_from_capture"].as_bool().unwrap_or(default.exclude_from_capture),
+                emergency_exit_code_sha256: enforcement["emergency_exit_code_sha256"]
+                    .as_str().map(|s| s.to_string()),
+            }
+        } else {
+            // Flat format
+            Self {
+                lock_keyboard: value["lock_keyboard"].as_bool().unwrap_or(default.lock_keyboard),
+                clear_clipboard: value["clear_clipboard"].as_bool().unwrap_or(default.clear_clipboard),
+                block_processes: value["block_processes"].as_bool().unwrap_or(default.block_processes),
+                monitor_guard: value["monitor_guard"].as_bool().unwrap_or(default.monitor_guard),
+                usb_guard: value["usb_guard"].as_bool().unwrap_or(default.usb_guard),
+                max_monitors: value["max_monitors"].as_u64().unwrap_or(default.max_monitors as u64) as u32,
+                allowed_origins: value["allowed_origins"]
+                    .as_array()
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default(),
+                process_blacklist: value["process_blacklist"]
+                    .as_array()
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_lowercase())).collect())
+                    .unwrap_or_default(),
+                vm_detect: value["vm_detect"].as_bool().unwrap_or(default.vm_detect),
+                integrity_check: value["integrity_check"].as_bool().unwrap_or(default.integrity_check),
+                shortcuts: value.get("shortcuts").cloned(),
+                exclude_from_capture: value["exclude_from_capture"].as_bool().unwrap_or(default.exclude_from_capture),
+                emergency_exit_code_sha256: value["emergency_exit_code_sha256"].as_str().map(|s| s.to_string()),
+            }
         }
     }
 }

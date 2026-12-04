@@ -6,7 +6,9 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
 #[cfg(target_os = "windows")]
-use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetForegroundWindow, SetForegroundWindow, GA_ROOT,
+};
 
 /// Start the foreground guard loop in a tokio task.
 /// Stops when `stop` AtomicBool is set to true.
@@ -22,10 +24,15 @@ pub fn start_foreground_guard(hwnd: HWND, stop: Arc<AtomicBool>) {
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
-            // SAFETY: HWND is a raw pointer; we keep it alive via the app window handle
+            let target = HWND(hwnd_raw as *mut std::ffi::c_void);
+            // SAFETY: target HWND is kept alive while exam window is open; GetForegroundWindow/GetAncestor
+            // safely inspect the current foreground window so we don't steal focus from child WebView2 panes.
             unsafe {
-                let _ = SetForegroundWindow(hwnd);
+                let fg = GetForegroundWindow();
+                let root = if fg.0.is_null() { HWND::default() } else { GetAncestor(fg, GA_ROOT) };
+                if fg != target && root != target {
+                    let _ = SetForegroundWindow(target);
+                }
             }
         }
         tracing::debug!("ForegroundGuard stopped");

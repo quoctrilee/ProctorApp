@@ -38,3 +38,19 @@ pub async fn app_get_info(state: State<'_, AppState>) -> Result<AppInfo, String>
         unsynced_events: 0, // TODO: M2 - query from DB
     })
 }
+
+/// Exit the application cleanly (allowed when not actively locked inside an exam).
+#[tauri::command]
+pub async fn app_exit(
+    state: State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+) -> Result<(), String> {
+    if let Some(crate::session::state::SessionState::InProgress) =
+        state.session_manager.get_state().await
+    {
+        return Err("Cannot exit while exam is in progress".into());
+    }
+    state.lockdown_manager.lock().await.disengage();
+    app_handle.exit(0);
+    Ok(())
+}

@@ -13,7 +13,11 @@ pub mod webview;
 
 use app_state::AppState;
 use config::AppConfig;
-use tauri::Manager;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{Emitter, Manager};
 
 /// Parse deep link URL to extract exam code
 /// Supports: proctor://join/EXAM-123, proctor://EXAM-123
@@ -82,7 +86,7 @@ pub fn run() {
 
     let app_state = AppState::new(config, data_dir);
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Bring existing window to front when user tries to open a second instance
             if let Some(window) = app.get_webview_window("main") {
@@ -94,7 +98,9 @@ pub fn run() {
             if let Some(url) = args.first() {
                 if let Some(code) = parse_deep_link(url) {
                     tracing::info!("Deep link received while running: {}", code);
-                    let _ = window.emit("deep-link", code);
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.emit("deep-link", code);
+                    }
                 }
             }
         }))
@@ -113,12 +119,14 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::app::app_get_info,
+            commands::app::app_exit,
             commands::session::session_join,
             commands::session::session_cancel,
             commands::session::preflight_run,
             commands::session::session_start,
             commands::session::session_finish,
             commands::session::session_get_state,
+            commands::session::session_get_snapshot,
             commands::session::session_get_recovery,
             commands::session::session_resume,
             commands::session::session_discard,
@@ -128,6 +136,32 @@ pub fn run() {
             commands::session::sync_retry_now,
             commands::session::debug_list_events,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    let shutdown_started = Arc::new(AtomicBool::new(false));
+    let shutdown_complete = Arc::new(AtomicBool::new(false));
+    app.run(move |app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if !shutdown_complete.load(Ordering::Acquire) {
+                api.prevent_exit();
+                if !shutdown_started.swap(true, Ordering::AcqRel) {
+                    let session_manager = app_handle.state::<AppState>().session_manager.clone();
+                    let lockdown_manager = app_handle.state::<AppState>().lockdown_manager.clone();
+                    let app_handle = app_handle.clone();
+                    let shutdown_complete = shutdown_complete.clone();
+                    tauri::async_runtime::spawn(async move {
+                        // Disengage lockdown first so user is never trapped
+                        lockdown_manager.lock().await.disengage();
+
+                        if let Err(error) = session_manager.shutdown().await {
+                            tracing::error!(%error, "Failed to finish session during application shutdown");
+                        }
+                        shutdown_complete.store(true, Ordering::Release);
+                        app_handle.exit(0);
+                    });
+                }
+            }
+        }
+    });
 }

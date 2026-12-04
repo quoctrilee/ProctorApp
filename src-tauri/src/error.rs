@@ -50,7 +50,16 @@ impl From<&AppError> for ErrorResponse {
             AppError::NotFound(msg) => ("NOT_FOUND".to_string(), msg.clone()),
             AppError::Validation(msg) => ("VALIDATION".to_string(), msg.clone()),
             AppError::Network(msg) => ("NETWORK".to_string(), msg.clone()),
-            AppError::Server(msg) => ("SERVER".to_string(), msg.clone()),
+            AppError::Server(msg) => match msg.as_str() {
+                "SESSION_EXPIRED" => ("SESSION_EXPIRED".to_string(), "Phiên thi đã hết hạn".to_string()),
+                "SESSION_ENDED" => ("SESSION_ENDED".to_string(), "Phiên thi đã kết thúc".to_string()),
+                "ACTIVE_ON_OTHER_DEVICE" => (
+                    "ACTIVE_ON_OTHER_DEVICE".to_string(),
+                    "Tài khoản đang hoạt động trên thiết bị khác".to_string(),
+                ),
+                "ALREADY_JOINED" => ("ACTIVE_ON_OTHER_DEVICE".to_string(), "Tài khoản đang hoạt động trên thiết bị khác".to_string()),
+                _ => ("SERVER".to_string(), msg.clone()),
+            },
             AppError::Unauthorized => ("UNAUTHORIZED".to_string(), "Phiên đã hết hiệu lực".into()),
             AppError::PreflightFailed(msg) => ("PREFLIGHT_FAILED".to_string(), msg.clone()),
             AppError::Internal(msg) => ("INTERNAL".to_string(), msg.clone()),

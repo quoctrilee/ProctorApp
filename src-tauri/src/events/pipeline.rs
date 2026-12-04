@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 use uuid::Uuid;
 
 use crate::error::AppResult;
@@ -14,7 +14,7 @@ use super::{
 /// Commands sent to the pipeline task
 enum PipelineCmd {
     Event(RawEvent),
-    Shutdown,
+    Shutdown(Option<oneshot::Sender<()>>),
 }
 
 /// The event pipeline: receives RawEvents, assigns id/seq/hash,
@@ -121,7 +121,13 @@ impl EventPipeline {
                             }
                         }
                     }
-                    Some(PipelineCmd::Shutdown) | None => break,
+                    Some(PipelineCmd::Shutdown(ack)) => {
+                        if let Some(ack) = ack {
+                            let _ = ack.send(());
+                        }
+                        break;
+                    }
+                    None => break,
                 }
             }
             tracing::debug!("EventPipeline task stopped");
@@ -159,7 +165,18 @@ impl EventPipeline {
     }
 
     pub fn stop(&self) {
-        let _ = self.tx.try_send(PipelineCmd::Shutdown);
+        let _ = self.tx.try_send(PipelineCmd::Shutdown(None));
+    }
+
+    pub async fn stop_and_wait(&self) -> AppResult<()> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.tx
+            .send(PipelineCmd::Shutdown(Some(ack_tx)))
+            .await
+            .map_err(|e| crate::error::AppError::Internal(e.to_string()))?;
+        ack_rx
+            .await
+            .map_err(|e| crate::error::AppError::Internal(e.to_string()))
     }
 }
 

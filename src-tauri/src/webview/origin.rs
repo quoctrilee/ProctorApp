@@ -31,7 +31,7 @@ impl OriginMatcher {
             }
         }
 
-        // If pattern list is empty and not loopback, check if default allows
+        // If pattern list is empty and not loopback, deny by default
         if self.allowed_patterns.is_empty() {
             return false;
         }

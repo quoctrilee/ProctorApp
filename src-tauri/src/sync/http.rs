@@ -29,6 +29,19 @@ impl HttpFallback {
     /// Send a batch of events via HTTP POST
     pub async fn send_events(&self, events: &[Event]) -> AppResult<u64> {
         let url = format!("{}/api/v1/sessions/{}/events", self.base_url, self.session_id);
+        let count = events.len();
+        let first_seq = events.first().map(|e| e.seq).unwrap_or(0);
+        let last_seq_in = events.last().map(|e| e.seq).unwrap_or(0);
+
+        tracing::info!(
+            session_id = %self.session_id,
+            count = count,
+            first_seq = first_seq,
+            last_seq = last_seq_in,
+            url = %url,
+            "Sending events to backend"
+        );
+
         let body = serde_json::json!({ "events": events });
 
         let resp = self.client
@@ -39,24 +52,46 @@ impl HttpFallback {
             .send()
             .await?;
 
-        if resp.status() == 401 {
+        let status = resp.status();
+
+        if status == 401 {
+            tracing::warn!(session_id = %self.session_id, "Backend rejected events: 401 Unauthorized");
             return Err(AppError::Unauthorized);
         }
-        if resp.status() == 409 {
+        if status == 409 {
             // SEQ_GAP — handled by caller
             let json: serde_json::Value = resp.json().await
                 .map_err(|e| AppError::Network(e.to_string()))?;
             let expected = json["expected_seq"].as_u64().unwrap_or(0);
+            tracing::warn!(
+                session_id = %self.session_id,
+                expected_seq = expected,
+                "Backend reported SEQ_GAP"
+            );
             return Err(AppError::Server(format!("SEQ_GAP:{}", expected)));
         }
-        if !resp.status().is_success() {
+        if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
+            tracing::error!(
+                session_id = %self.session_id,
+                http_status = %status,
+                body = %text,
+                "Backend rejected events batch"
+            );
             return Err(AppError::Server(text));
         }
 
         let json: serde_json::Value = resp.json().await
             .map_err(|e| AppError::Network(e.to_string()))?;
         let up_to_seq = json["up_to_seq"].as_u64().unwrap_or(0);
+
+        tracing::info!(
+            session_id = %self.session_id,
+            count = count,
+            up_to_seq = up_to_seq,
+            "Events accepted by backend"
+        );
+
         Ok(up_to_seq)
     }
 

@@ -16,6 +16,9 @@ pub struct LockdownManager {
     dev_mode: bool,
     #[cfg(target_os = "windows")]
     guard_stop: Option<Arc<AtomicBool>>,
+    /// Stored HWND (as Send-safe isize) so we can remove kiosk on disengage
+    #[cfg(target_os = "windows")]
+    kiosk_hwnd_raw: Option<isize>,
 }
 
 impl LockdownManager {
@@ -25,12 +28,14 @@ impl LockdownManager {
             dev_mode,
             #[cfg(target_os = "windows")]
             guard_stop: None,
+            #[cfg(target_os = "windows")]
+            kiosk_hwnd_raw: None,
         }
     }
 
-    /// Engage all lockdown features.
+    /// Engage all lockdown features using a Send-safe raw HWND value.
     #[cfg(target_os = "windows")]
-    pub fn engage(&mut self, hwnd: HWND) {
+    pub fn engage(&mut self, hwnd_raw: isize) {
         if self.engaged.swap(true, Ordering::AcqRel) {
             return; // already engaged
         }
@@ -40,8 +45,11 @@ impl LockdownManager {
             return;
         }
 
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+
         // Apply kiosk window settings
         kiosk::apply_kiosk(hwnd);
+        self.kiosk_hwnd_raw = Some(hwnd_raw);
 
         // Start foreground guard
         let stop = Arc::new(AtomicBool::new(false));
@@ -55,7 +63,7 @@ impl LockdownManager {
     }
 
     /// Disengage all lockdown features.
-    #[cfg(target_os = "windows")]
+    /// MUST be called before closing exam windows so the user is never trapped.
     pub fn disengage(&mut self) {
         if !self.engaged.swap(false, Ordering::AcqRel) {
             return; // not engaged
@@ -65,13 +73,22 @@ impl LockdownManager {
             return;
         }
 
-        // Stop foreground guard
-        if let Some(stop) = self.guard_stop.take() {
-            stop.store(true, Ordering::Release);
-        }
+        #[cfg(target_os = "windows")]
+        {
+            // Stop foreground guard
+            if let Some(stop) = self.guard_stop.take() {
+                stop.store(true, Ordering::Release);
+            }
 
-        // Uninstall keyboard hook
-        keyboard_hook::uninstall_hook();
+            // Remove kiosk (HWND_TOPMOST -> HWND_NOTOPMOST)
+            if let Some(raw) = self.kiosk_hwnd_raw.take() {
+                let hwnd = HWND(raw as *mut std::ffi::c_void);
+                kiosk::remove_kiosk(hwnd);
+            }
+
+            // Uninstall keyboard hook
+            keyboard_hook::uninstall_hook();
+        }
 
         tracing::info!("Lockdown disengaged");
     }

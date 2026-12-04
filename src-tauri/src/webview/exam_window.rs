@@ -1,17 +1,67 @@
-// Exam Window creation and management (M5)
+// Exam Window creation and management
+// Architecture (SPEC §2 & §11.1 — unified multiwebview container):
+//   - "exam" Window : single unified fullscreen window
+//       ├─ child webview "hud"  : 40 logical px bar at (0, 0), has IPC capability
+//       └─ child webview "exam" : fills remaining area (0, 40), NO IPC capability (isolated)
 
-use std::sync::Arc;
-use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{
+    window::WindowBuilder, webview::WebviewBuilder, AppHandle, Emitter, LogicalPosition,
+    LogicalSize, Manager, Position, Rect, Size, Webview, WebviewUrl, Window, WindowEvent,
+};
 
 use crate::error::AppResult;
 use crate::session::policy::Policy;
 use super::bridge::{BridgeConfig, WebviewBridge};
 use super::origin::OriginMatcher;
 
+pub const HUD_HEIGHT: f64 = 40.0;
+
 pub struct ExamWindowHandle {
-    pub window: WebviewWindow,
+    pub window: Window,
+    pub hud_webview: Webview,
+    pub exam_webview: Webview,
     pub bridge: Arc<WebviewBridge>,
     pub origin_matcher: OriginMatcher,
+}
+
+/// Compute initial logical size of the exam window, falling back to primary monitor if needed.
+fn window_logical_size(window: &Window) -> (f64, f64) {
+    let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
+    if let Ok(inner) = window.inner_size() {
+        if inner.width > 0 && inner.height > 0 {
+            return (inner.width as f64 / scale, inner.height as f64 / scale);
+        }
+    }
+    if let Ok(Some(monitor)) = window.current_monitor().or_else(|_| window.primary_monitor()) {
+        let size = monitor.size();
+        let m_scale = monitor.scale_factor().max(1.0);
+        return (size.width as f64 / m_scale, size.height as f64 / m_scale);
+    }
+    (1920.0, 1080.0)
+}
+
+/// Reposition/resize both child webviews (`hud` and `exam`) to fit the parent window's logical size.
+fn update_child_bounds(app: &AppHandle, logical_w: f64, logical_h: f64) {
+    let w = logical_w.max(1.0);
+    let hud_h = HUD_HEIGHT.min(logical_h.max(1.0));
+    let exam_h = (logical_h - hud_h).max(0.0);
+
+    if let Some(hud) = app.get_webview("hud") {
+        let _ = hud.set_bounds(Rect {
+            position: Position::Logical(LogicalPosition::new(0.0, 0.0)),
+            size: Size::Logical(LogicalSize::new(w, hud_h)),
+        });
+    }
+    if let Some(exam) = app.get_webview("exam") {
+        let _ = exam.set_bounds(Rect {
+            position: Position::Logical(LogicalPosition::new(0.0, hud_h)),
+            size: Size::Logical(LogicalSize::new(w, exam_h)),
+        });
+    }
 }
 
 pub fn create_exam_window(
@@ -20,6 +70,7 @@ pub fn create_exam_window(
     policy: &Policy,
     dev_mode: bool,
 ) -> AppResult<ExamWindowHandle> {
+    // ── 1. Build bridge + init script + origin matcher ───────────────────────
     let bridge = Arc::new(WebviewBridge::new());
     let bridge_cfg = BridgeConfig {
         block_clipboard: policy.clear_clipboard,
@@ -39,40 +90,285 @@ pub fn create_exam_window(
         anomaly_window_keys: 10,
         anomaly_max_avg_interval_ms: 30.0,
     };
-
     let init_script = bridge.build_init_script(&bridge_cfg);
-    let origin_matcher = OriginMatcher::new(policy.allowed_origins.clone(), dev_mode);
 
-    let mut builder = WebviewWindowBuilder::new(
-        app,
-        "exam",
-        WebviewUrl::External(url::Url::parse(exam_url).map_err(|e| crate::error::AppError::Validation(e.to_string()))?),
-    )
-    .title("VKU Proctor - Exam")
-    .initialization_script(&init_script);
+    let exam_parsed = url::Url::parse(exam_url)
+        .map_err(|e| crate::error::AppError::Validation(format!("Invalid exam URL: {}", e)))?;
 
-    if dev_mode {
-        builder = builder
-            .inner_size(1280.0, 800.0)
-            .resizable(true)
-            .decorations(true)
-            .always_on_top(false);
-    } else {
-        builder = builder
-            .fullscreen(true)
-            .resizable(false)
-            .decorations(false)
-            .always_on_top(true)
-            .skip_taskbar(true);
+    // Ensure the exam start URL's origin is always permitted (spec §5 start_url_always_allowed)
+    let mut allowed_origins = policy.allowed_origins.clone();
+    let start_origin = exam_parsed.origin().ascii_serialization();
+    if start_origin != "null" && !allowed_origins.iter().any(|o| o == &start_origin) {
+        allowed_origins.push(start_origin);
+    }
+    let origin_matcher = OriginMatcher::new(allowed_origins, dev_mode);
+
+    // ── 2. Clean up any stale exam / hud window before creating ──────────────
+    if let Some(old) = app.get_window("exam") {
+        #[cfg(target_os = "windows")]
+        remove_topmost(&old);
+        let _ = old.set_fullscreen(false);
+        let _ = old.hide();
+        let _ = old.destroy();
+    }
+    if let Some(old) = app.get_window("hud") {
+        #[cfg(target_os = "windows")]
+        remove_topmost(&old);
+        let _ = old.hide();
+        let _ = old.destroy();
     }
 
-    let window = builder
+    // ── 3. Create unified fullscreen container Window ("exam") ───────────────
+    // Both dev_mode and production use borderless fullscreen so the taskbar is
+    // consistently hidden while the exam is focused. In dev_mode, lockdown flags
+    // (always_on_top, skip_taskbar, closable, content_protected, keyboard hook,
+    // foreground guard) remain OFF so the developer can Alt+Tab/Win/close freely.
+    let mut win_builder = WindowBuilder::new(app, "exam")
+        .title("VKU Proctor - Exam")
+        .fullscreen(true)
+        .decorations(false)
+        .resizable(false)
+        .minimizable(dev_mode)
+        .closable(dev_mode)
+        .always_on_top(!dev_mode)
+        .skip_taskbar(!dev_mode);
+
+    if !dev_mode && policy.exclude_from_capture {
+        win_builder = win_builder.content_protected(true);
+    }
+
+    let window = win_builder
         .build()
         .map_err(|e| crate::error::AppError::Internal(format!("Failed to build exam window: {}", e)))?;
 
+    let (logical_w, logical_h) = window_logical_size(&window);
+    let hud_h = HUD_HEIGHT.min(logical_h.max(1.0));
+    let exam_h = (logical_h - hud_h).max(0.0);
+
+    // ── 4. Add child webview "hud" (top 40 logical px) ───────────────────────
+    // Using WebviewUrl::App works uniformly in both `tauri dev` (devUrl) and release builds.
+    let hud_builder = WebviewBuilder::new("hud", WebviewUrl::App("index.html#/hud".into()))
+        .devtools(dev_mode);
+
+    let hud_webview = window
+        .add_child(
+            hud_builder,
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(logical_w, hud_h),
+        )
+        .map_err(|e| crate::error::AppError::Internal(format!("Failed to add HUD webview: {}", e)))?;
+
+    // ── 5. Add child webview "exam" (remaining area, isolated: NO capabilities) ─
+    let nav_matcher = origin_matcher.clone();
+    let app_for_nav = app.clone();
+    let exam_builder = WebviewBuilder::new("exam", WebviewUrl::External(exam_parsed))
+        .initialization_script(&init_script)
+        .devtools(dev_mode)
+        .incognito(!dev_mode)
+        .on_navigation(move |url| {
+            let s = url.as_str();
+            if s == "about:blank" || nav_matcher.is_allowed(s) {
+                true
+            } else {
+                tracing::warn!(url = %s, "Navigation blocked by OriginMatcher");
+                let _ = app_for_nav.emit(
+                    "hud-notice",
+                    serde_json::json!({
+                        "level": "warning",
+                        "text": "Điều hướng bị chặn",
+                        "sticky": false,
+                    }),
+                );
+                false
+            }
+        });
+
+    let exam_webview = window
+        .add_child(
+            exam_builder,
+            LogicalPosition::new(0.0, hud_h),
+            LogicalSize::new(logical_w, exam_h),
+        )
+        .map_err(|e| crate::error::AppError::Internal(format!("Failed to add exam webview: {}", e)))?;
+
+    // ── 6. Sync child bounds on resize/DPI change & handle CloseRequested ────
+    let app_for_ev = app.clone();
+    let win_for_ev = window.clone();
+    let close_in_progress = Arc::new(AtomicBool::new(false));
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(physical_size) => {
+            let scale = win_for_ev.scale_factor().unwrap_or(1.0).max(1.0);
+            update_child_bounds(
+                &app_for_ev,
+                physical_size.width as f64 / scale,
+                physical_size.height as f64 / scale,
+            );
+        }
+        WindowEvent::ScaleFactorChanged {
+            scale_factor,
+            new_inner_size,
+            ..
+        } => {
+            let scale = (*scale_factor).max(1.0);
+            update_child_bounds(
+                &app_for_ev,
+                new_inner_size.width as f64 / scale,
+                new_inner_size.height as f64 / scale,
+            );
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            if dev_mode {
+                if !close_in_progress.swap(true, Ordering::AcqRel) {
+                    let app_clone = app_for_ev.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = crate::commands::session::perform_finish(&app_clone, "student_finish").await;
+                    });
+                }
+            } else {
+                tracing::warn!("Blocked CloseRequested on exam window in lockdown mode");
+                let _ = app_for_ev.emit(
+                    "hud-notice",
+                    serde_json::json!({
+                        "level": "warning",
+                        "text": "Không thể đóng cửa sổ trong khi thi",
+                        "sticky": false,
+                    }),
+                );
+            }
+        }
+        _ => {}
+    });
+
+    // ── 7. Apply kiosk Z-order/monitor bounds in non-dev mode, sync & focus ──
+    #[cfg(target_os = "windows")]
+    if !dev_mode {
+        if let Ok(raw) = window.hwnd() {
+            crate::lockdown::kiosk::apply_kiosk(windows::Win32::Foundation::HWND(raw.0));
+        }
+    }
+
+    let (final_w, final_h) = window_logical_size(&window);
+    update_child_bounds(app, final_w, final_h);
+    let _ = window.show();
+    let _ = window.set_focus();
+
+    // ── 8. Hide main launcher window AFTER exam window is visible ────────────
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+
+    tracing::info!(
+        exam_url = exam_url,
+        dev_mode = dev_mode,
+        logical_w = final_w,
+        logical_h = final_h,
+        "Unified fullscreen exam window (hud + exam child webviews) created"
+    );
+
     Ok(ExamWindowHandle {
         window,
+        hud_webview,
+        exam_webview,
         bridge,
         origin_matcher,
     })
 }
+
+/// Close the exam container window (along with its `hud` and `exam` child webviews)
+/// and restore the `main` launcher window.
+pub fn close_exam_windows(app: &AppHandle) {
+    // 1. Ensure `main` is visible FIRST so the app never hits 0 visible windows
+    //    (which could trigger RunEvent::ExitRequested on Windows).
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+    }
+
+    // 2. Immediately strip TOPMOST, exit fullscreen, hide, and destroy the exam window
+    //    (which atomically destroys both "hud" and "exam" child webviews).
+    if let Some(win) = app.get_window("exam") {
+        #[cfg(target_os = "windows")]
+        remove_topmost(&win);
+        let _ = win.set_fullscreen(false);
+        let _ = win.hide();
+        let _ = win.destroy();
+    }
+
+    // Defensive cleanup in case a standalone "hud" window ever existed.
+    if let Some(win) = app.get_window("hud") {
+        #[cfg(target_os = "windows")]
+        remove_topmost(&win);
+        let _ = win.hide();
+        let _ = win.destroy();
+    }
+
+    // 3. Focus `main` now that the exam window is gone.
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+    }
+}
+
+/// Remove `HWND_TOPMOST` from a window so it no longer sits above the main window or taskbar.
+#[cfg(target_os = "windows")]
+fn remove_topmost(window: &Window) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_NOTOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+
+    if let Ok(raw) = window.hwnd() {
+        let hwnd = HWND(raw.0);
+        // SAFETY: HWND is valid — obtained directly from the living Tauri window.
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_capabilities_exclude_exam_and_remote() {
+        let cap_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let entries = std::fs::read_dir(&cap_dir).expect("capabilities dir exists");
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let raw = std::fs::read_to_string(&path).expect("readable capability json");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&raw).expect("valid capability json");
+                if let Some(arr) = parsed.get("windows").and_then(|v| v.as_array()) {
+                    assert!(
+                        !arr.iter().any(|w| w.as_str() == Some("exam")),
+                        "{:?} must not grant capabilities to 'exam' window",
+                        path
+                    );
+                }
+                if let Some(arr) = parsed.get("webviews").and_then(|v| v.as_array()) {
+                    assert!(
+                        !arr.iter().any(|w| w.as_str() == Some("exam")),
+                        "{:?} must not grant capabilities to 'exam' webview",
+                        path
+                    );
+                }
+                assert!(
+                    parsed.get("remote").is_none(),
+                    "{:?} must not grant remote URL capabilities",
+                    path
+                );
+            }
+        }
+    }
+}
+
