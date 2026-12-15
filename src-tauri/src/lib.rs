@@ -22,23 +22,20 @@ use tauri::{Emitter, Manager};
 /// Parse deep link URL to extract exam code
 /// Supports: proctor://join/EXAM-123, proctor://EXAM-123
 fn parse_deep_link(url: &str) -> Option<String> {
-    if !url.starts_with("proctor://") {
+    let path = url.strip_prefix("proctor://")?;
+    let code = path.strip_prefix("join/").unwrap_or(path).trim_end_matches('/');
+    if code.is_empty()
+        || code.len() > 32
+        || !code.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
         return None;
     }
-    
-    let path = url.strip_prefix("proctor://").unwrap_or("");
-    let code = path
-        .strip_prefix("join/")
-        .or(Some(path))
-        .unwrap_or("")
-        .trim_end_matches('/')
-        .to_string();
-    
-    if code.is_empty() || code.len() > 64 {
-        return None;
-    }
-    
-    Some(code)
+    Some(code.to_owned())
+}
+
+#[tauri::command]
+fn startup_exam_code() -> Option<String> {
+    std::env::args().skip(1).find_map(|arg| parse_deep_link(&arg))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -68,10 +65,7 @@ pub fn run() {
         tracing::warn!("Dev Mode is ENABLED - lockdown features are disabled");
     }
 
-    // Load config
-    let config = AppConfig::load(None);
     tracing::info!(
-        server = %config.server_base_url,
         dev_mode = dev_mode,
         version = env!("CARGO_PKG_VERSION"),
         "ProctorApp starting"
@@ -84,8 +78,6 @@ pub fn run() {
         .join("data");
     std::fs::create_dir_all(&data_dir).ok();
 
-    let app_state = AppState::new(config, data_dir);
-
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // Bring existing window to front when user tries to open a second instance
@@ -93,37 +85,26 @@ pub fn run() {
                 let _ = window.set_focus();
                 let _ = window.unminimize();
             }
-            
+
             // Handle deep link when app is already running
-            if let Some(url) = args.first() {
-                if let Some(code) = parse_deep_link(url) {
-                    tracing::info!("Deep link received while running: {}", code);
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.emit("deep-link", code);
-                    }
+            if let Some(code) = args.iter().skip(1).find_map(|arg| parse_deep_link(arg)) {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.emit("deep-link", code);
                 }
             }
         }))
-        .setup(|app| {
-            // Handle deep link on first launch
-            if let Some(url) = std::env::args().nth(1) {
-                if let Some(code) = parse_deep_link(&url) {
-                    tracing::info!("Deep link received on launch: {}", code);
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.emit("deep-link", code);
-                    }
-                }
-            }
+        .setup(move |app| {
+            let config = AppConfig::load(app.path().resource_dir().ok());
+            app.manage(AppState::new(config, data_dir));
             Ok(())
         })
-        .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::app::app_get_info,
             commands::app::app_exit,
+            startup_exam_code,
             commands::session::session_join,
             commands::session::session_cancel,
             commands::session::preflight_run,
-            commands::session::session_start,
             commands::session::session_finish,
             commands::session::session_get_state,
             commands::session::session_get_snapshot,
@@ -164,4 +145,18 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_deep_link;
+
+    #[test]
+    fn parses_only_proctor_links_with_exam_codes() {
+        assert_eq!(parse_deep_link("proctor://join/EXAM-ABC/").as_deref(), Some("EXAM-ABC"));
+        assert_eq!(parse_deep_link("proctor://EXAM-ABC").as_deref(), Some("EXAM-ABC"));
+        assert_eq!(parse_deep_link("proctor://join/EXAM?redirect=other"), None);
+        assert_eq!(parse_deep_link("https://example.com/join/EXAM"), None);
+        assert_eq!(parse_deep_link("proctor://join/"), None);
+    }
 }

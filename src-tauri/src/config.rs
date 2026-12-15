@@ -12,7 +12,7 @@ pub struct AppConfig {
 }
 
 fn default_server_url() -> String {
-    "http://127.0.0.1:8787".into()
+    "http://127.0.0.1:5001".into()
 }
 
 fn default_log_level() -> String {
@@ -36,7 +36,7 @@ impl AppConfig {
 
         // Try bundled config from resources
         if let Some(ref dir) = resource_dir {
-            let path = dir.join("config.json");
+            let path = dir.join("resources").join("config.json");
             if let Ok(content) = std::fs::read_to_string(&path) {
                 if let Ok(parsed) = serde_json::from_str::<AppConfig>(&content) {
                     config = parsed;
@@ -72,16 +72,55 @@ impl AppConfig {
             }
         }
 
+        config.server_base_url = config.server_base_url.trim().trim_end_matches('/').to_string();
         config
     }
 
+    /// Developer-only behavior requires an explicit opt-in on a debug binary.
     pub fn is_dev_mode() -> bool {
-        // Always dev mode in debug builds
-        if cfg!(debug_assertions) {
-            return true;
+        cfg!(debug_assertions)
+            && (matches!(std::env::var("PROCTOR_DEV").as_deref(), Ok("1" | "true"))
+                || std::env::args().any(|arg| arg == "--dev"))
+    }
+
+    pub fn validate_server_url(&self) -> crate::error::AppResult<()> {
+        use crate::error::AppError;
+        let invalid = || AppError::Validation("Địa chỉ máy chủ phải dùng HTTPS hoặc HTTP trên máy cục bộ.".into());
+        let url = url::Url::parse(&self.server_base_url).map_err(|_| invalid())?;
+        let loopback = match url.host() {
+            Some(url::Host::Domain(host)) => host == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        };
+        if url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !(url.scheme() == "https" || (self.allow_insecure_loopback && loopback && url.scheme() == "http"))
+        {
+            return Err(invalid());
         }
-        // Check env var
-        std::env::var("PROCTOR_DEV").map_or(false, |v| v == "1" || v == "true")
-            || std::env::args().any(|a| a == "--dev")
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_https_and_configured_http_loopback() {
+        for endpoint in ["https://exam.example.com", "http://localhost:5001", "http://[::1]:5001"] {
+            let config = AppConfig { server_base_url: endpoint.into(), ..AppConfig::default() };
+            assert!(config.validate_server_url().is_ok(), "{endpoint}");
+        }
+        for endpoint in ["http://192.168.1.2:5001", "https://user:pw@exam.example.com", "https://exam.example.com#abc"] {
+            let config = AppConfig { server_base_url: endpoint.into(), ..AppConfig::default() };
+            assert!(config.validate_server_url().is_err(), "{endpoint}");
+        }
+        let config = AppConfig { allow_insecure_loopback: false, ..AppConfig::default() };
+        assert!(config.validate_server_url().is_err());
     }
 }

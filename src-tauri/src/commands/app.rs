@@ -18,8 +18,10 @@ fn get_os_build() -> String {
     // Try to get Windows version from registry
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let output = std::process::Command::new("cmd")
             .args(["/c", "ver"])
+            .creation_flags(0x08000000)
             .output();
         if let Ok(o) = output {
             return String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -35,7 +37,7 @@ pub async fn app_get_info(state: State<'_, AppState>) -> Result<AppInfo, String>
         dev_mode: state.dev_mode,
         server_base_url: state.config.server_base_url.clone(),
         os_build: get_os_build(),
-        unsynced_events: 0, // TODO: M2 - query from DB
+        unsynced_events: state.session_manager.get_sync_status().await.pending,
     })
 }
 

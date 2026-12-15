@@ -38,6 +38,8 @@ pub fn default_severity(event_type: &str) -> Severity {
         | "WINDOW_OPEN_BLOCKED"
         | "PAGE_VISIBILITY_CHANGED"
         | "CLIPBOARD_BLOCKED"
+        | "DRAG_START_BLOCKED"
+        | "DROP_BLOCKED"
         | "FILE_DROP_BLOCKED"
         | "DOWNLOAD_BLOCKED"
         | "PRINT_ATTEMPT"

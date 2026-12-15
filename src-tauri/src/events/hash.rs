@@ -4,7 +4,7 @@ use super::model::Event;
 
 /// Canonical JSON serialization: sort object keys by UTF-8 byte order (recursive),
 /// no extra whitespace, integers as decimal, strings with minimal escaping.
-/// Must match hash.ts canonicalize() in tools/mock-server exactly.
+/// Must match the dashboard backend canonicalization and shared test vectors.
 pub fn canonical_json(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Null => "null".into(),
