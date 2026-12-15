@@ -1,7 +1,5 @@
-// HTTP fallback sync implementation
-// Used when WebSocket has failed 3 consecutive times but HTTP /health is reachable
-
 use reqwest::Client;
+use serde::Deserialize;
 use crate::events::model::Event;
 use crate::error::{AppError, AppResult};
 
@@ -12,18 +10,35 @@ pub struct HttpFallback {
     session_id: String,
 }
 
+#[derive(Deserialize)]
+pub struct DashboardMessage {
+    pub id: String,
+    pub level: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+pub struct HeartbeatReply {
+    #[serde(default)]
+    pub start: bool,
+    pub end: bool,
+    pub messages: Vec<DashboardMessage>,
+    pub policy: Option<serde_json::Value>,
+}
+
 impl HttpFallback {
     pub fn new(client: Client, base_url: String, token: String, session_id: String) -> Self {
         Self { client, base_url, token, session_id }
     }
 
-    /// Check if the server is reachable
-    pub async fn health_check(&self) -> bool {
-        let url = format!("{}/health", self.base_url);
-        matches!(
-            self.client.get(&url).timeout(std::time::Duration::from_secs(5)).send().await,
-            Ok(r) if r.status().is_success()
-        )
+    pub async fn heartbeat(&self, state: &str, acked_messages: &[String]) -> AppResult<HeartbeatReply> {
+        let response = self.client
+            .post(format!("{}/api/v1/sessions/{}/heartbeat", self.base_url, self.session_id))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "state": state, "acked_messages": acked_messages }))
+            .send().await?
+            .error_for_status()?;
+        Ok(response.json().await?)
     }
 
     /// Send a batch of events via HTTP POST
@@ -48,7 +63,6 @@ impl HttpFallback {
             .post(&url)
             .bearer_auth(&self.token)
             .json(&body)
-            .timeout(std::time::Duration::from_secs(30))
             .send()
             .await?;
 
@@ -108,7 +122,6 @@ impl HttpFallback {
             .post(&url)
             .bearer_auth(&self.token)
             .json(&body)
-            .timeout(std::time::Duration::from_secs(30))
             .send()
             .await?;
 

@@ -20,23 +20,3 @@ pub enum SyncConnection {
     Online,
     HttpFallback,
 }
-
-/// Messages from server over WebSocket
-#[derive(Debug, Clone, Deserialize)]
-pub struct WsServerMessage {
-    #[serde(rename = "type")]
-    pub msg_type: String,
-    pub id: String,
-    pub ts: u64,
-    pub payload: serde_json::Value,
-}
-
-/// Messages sent to SessionManager from SyncService (commands from server)
-#[derive(Debug, Clone)]
-pub enum ServerCommand {
-    StartExam,
-    EndSession,
-    Message { text: String },
-    Warn { text: String },
-    PolicyUpdate { policy: serde_json::Value },
-}

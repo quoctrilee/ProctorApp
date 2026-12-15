@@ -1,282 +1,127 @@
-// SyncService orchestrates WebSocket and HTTP fallback.
-// Runs as a tokio task from Joined until Finished + outbox empty.
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Emitter, Manager};
+use tokio::sync::{Mutex, Notify, watch};
+use tokio_util::sync::CancellationToken;
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-use tokio::sync::{mpsc, Mutex, Notify};
-
-use super::{
-    backoff::Backoff,
-    protocol::{ServerCommand, SyncConnection, SyncStatus},
-};
-use crate::error::AppResult;
-use crate::store::outbox;
-
-pub struct SyncConfig {
-    pub base_url: String,
-    pub ws_url: String,
-    pub token: String,
-    pub session_id: String,
-    pub app_version: String,
-    pub heartbeat_interval_ms: u64,
-}
+use super::http::HttpFallback;
+use super::protocol::{SyncConnection, SyncStatus};
+use crate::{app_state::AppState, error::{AppError, AppResult}, store::outbox};
 
 pub struct SyncService {
-    shutdown: Arc<AtomicBool>,
-    shutdown_notify: Arc<Notify>,
-    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    command_rx: Arc<Mutex<mpsc::Receiver<ServerCommand>>>,
-    command_tx: mpsc::Sender<ServerCommand>,
-    status_tx: tokio::sync::watch::Sender<SyncStatus>,
-    pub status_rx: tokio::sync::watch::Receiver<SyncStatus>,
+    stop: CancellationToken,
+    task: Option<tauri::async_runtime::JoinHandle<()>>,
+    status: watch::Receiver<SyncStatus>,
+    status_tx: watch::Sender<SyncStatus>,
 }
 
 impl SyncService {
     pub fn new() -> Self {
-        let (command_tx, command_rx) = mpsc::channel(64);
-        let (status_tx, status_rx) = tokio::sync::watch::channel(SyncStatus {
-            connection: SyncConnection::Offline,
+        let (status_tx, status) = watch::channel(SyncStatus {
+            connection: SyncConnection::Connecting,
             pending: 0,
             last_ack_at: None,
             last_error: None,
         });
-
-        Self {
-            shutdown: Arc::new(AtomicBool::new(false)),
-            shutdown_notify: Arc::new(Notify::new()),
-            task: std::sync::Mutex::new(None),
-            command_rx: Arc::new(Mutex::new(command_rx)),
-            command_tx,
-            status_tx,
-            status_rx,
-        }
-    }
-
-    pub fn command_sender(&self) -> mpsc::Sender<ServerCommand> {
-        self.command_tx.clone()
+        Self { stop: CancellationToken::new(), task: None, status, status_tx }
     }
 
     pub fn current_status(&self) -> SyncStatus {
-        self.status_rx.borrow().clone()
+        self.status.borrow().clone()
     }
 
     pub fn stop(&self) {
-        self.shutdown.store(true, Ordering::Release);
-        self.shutdown_notify.notify_one();
+        self.stop.cancel();
     }
 
-    pub async fn stop_and_wait(&self) -> AppResult<()> {
+    pub async fn stop_and_wait(&mut self) -> AppResult<()> {
         self.stop();
-        let task = self
-            .task
-            .lock()
-            .map_err(|e| crate::error::AppError::Internal(e.to_string()))?
-            .take();
-        if let Some(task) = task {
-            task.await
-                .map_err(|e| crate::error::AppError::Internal(e.to_string()))?;
+        if let Some(task) = self.task.take() {
+            task.await.map_err(|error| AppError::Internal(error.to_string()))?;
         }
         Ok(())
     }
 
-    /// Start the sync loop.
     pub fn start(
-        &self,
-        config: SyncConfig,
-        db_conn: Arc<Mutex<rusqlite::Connection>>,
+        &mut self,
+        http: HttpFallback,
+        session_id: String,
+        db: Arc<Mutex<rusqlite::Connection>>,
         notify: Arc<Notify>,
-        _on_command: impl Fn(ServerCommand) + Send + Sync + 'static,
+        app: tauri::AppHandle,
+        interval_ms: u64,
     ) {
-        let shutdown = self.shutdown.clone();
-        let shutdown_notify = self.shutdown_notify.clone();
+        let stop = self.stop.clone();
         let status_tx = self.status_tx.clone();
-        let command_rx = self.command_rx.clone();
-
-        let task = tokio::spawn(async move {
-            let client = match reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!("Failed to build HTTP client: {}", e);
-                    return;
-                }
-            };
-
-            let mut backoff = Backoff::new();
-            let mut ws_fail_count = 0u32;
-            const HTTP_FALLBACK_AFTER: u32 = 3;
-
+        self.task = Some(tauri::async_runtime::spawn(async move {
+            let mut heartbeat = tokio::time::interval(Duration::from_millis(interval_ms.clamp(500, 10_000)));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut acked = Vec::new();
             loop {
-                if shutdown.load(Ordering::Acquire) {
-                    break;
-                }
-
-                let pending = {
-                    let conn = db_conn.lock().await;
-                    outbox::count_pending(&conn, &config.session_id).unwrap_or(0)
+                let tick = tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = heartbeat.tick() => true,
+                    _ = notify.notified() => false,
                 };
-
-                let _ = status_tx.send(SyncStatus {
-                    connection: SyncConnection::Connecting,
-                    pending,
-                    last_ack_at: None,
-                    last_error: None,
-                });
-
-                if ws_fail_count < HTTP_FALLBACK_AFTER {
-                    match try_ws_sync(&config, &db_conn, &notify, &shutdown, &shutdown_notify, &status_tx, &command_rx).await {
-                        Ok(_) => {
-                            backoff.reset();
-                            ws_fail_count = 0;
-                        }
-                        Err(e) => {
-                            tracing::warn!("WS sync failed: {}", e);
-                            ws_fail_count += 1;
-                            let _ = status_tx.send(SyncStatus {
-                                connection: SyncConnection::Offline,
-                                pending,
-                                last_ack_at: None,
-                                last_error: Some(e.to_string()),
+                let state = app.state::<AppState>();
+                let Some(local_state) = state.session_manager.state_for(&session_id).await else { break };
+                let result = async {
+                    if tick {
+                        let reply = tokio::select! {
+                            _ = stop.cancelled() => return Ok(()),
+                            response = http.heartbeat(local_state.as_db_str(), &acked) => response?,
+                        };
+                        acked = reply.messages.into_iter().filter_map(|message| {
+                            let level = if message.level == "warn" { "warning" } else { "info" };
+                            app.emit("hud-notice", serde_json::json!({
+                                "id": message.id, "text": message.text, "level": level,
+                            })).ok().map(|_| message.id)
+                        }).collect();
+                        if reply.end {
+                            let app = app.clone();
+                            let session_id = session_id.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = app.state::<AppState>();
+                                if state.session_manager.state_for(&session_id).await.is_some() {
+                                    if let Err(error) = crate::commands::session::perform_finish_for(&app, "teacher_end", Some(&session_id)).await {
+                                        tracing::warn!(%error, "Dashboard finish failed");
+                                    }
+                                }
                             });
+                            return Ok(());
                         }
-                    }
-                } else {
-                    let http = crate::sync::http::HttpFallback::new(
-                        client.clone(),
-                        config.base_url.clone(),
-                        config.token.clone(),
-                        config.session_id.clone(),
-                    );
-
-                    if http.health_check().await {
-                        match try_http_sync(&http, &config.session_id, &db_conn, &notify, &shutdown, &shutdown_notify, &status_tx).await {
-                            Ok(_) => {
-                                backoff.reset();
-                                ws_fail_count = 0;
-                            }
-                            Err(e) => {
-                                tracing::warn!("HTTP fallback sync failed: {}", e);
+                        if let Some(policy) = reply.policy {
+                            state.session_manager.update_waiting_policy(&session_id, &policy).await?;
+                        }
+                        if reply.start && local_state == crate::session::state::SessionState::Ready {
+                            if let Err(error) = crate::commands::session::perform_start(&app, &session_id).await {
+                                tracing::warn!(%error, "Dashboard start failed");
                             }
                         }
                     }
-                }
 
-                let delay = backoff.next();
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = shutdown_notify.notified() => break,
-                    _ = notify.notified() => {
-                        backoff.reset();
+                    // Limit each flush so a backlog cannot delay heartbeat and control messages indefinitely.
+                    let events = outbox::fetch_pending(&*db.lock().await, &session_id, 25)?;
+                    if !events.is_empty() {
+                        let up_to = tokio::select! {
+                            _ = stop.cancelled() => return Ok(()),
+                            response = http.send_events(&events) => response?,
+                        };
+                        outbox::mark_sent(&*db.lock().await, &session_id, up_to)?;
                     }
-                }
-            }
-
-            tracing::debug!("SyncService stopped");
-        });
-        match self.task.lock() {
-            Ok(mut current_task) => *current_task = Some(task),
-            Err(error) => {
-                tracing::error!(%error, "Failed to retain sync task handle");
-            }
-        }
-    }
-}
-
-async fn try_ws_sync(
-    _config: &SyncConfig,
-    _db_conn: &Arc<Mutex<rusqlite::Connection>>,
-    _notify: &Arc<Notify>,
-    shutdown: &Arc<AtomicBool>,
-    shutdown_notify: &Arc<Notify>,
-    _status_tx: &tokio::sync::watch::Sender<SyncStatus>,
-    _command_rx: &Arc<Mutex<mpsc::Receiver<ServerCommand>>>,
-) -> AppResult<()> {
-    tokio::select! {
-        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
-            if shutdown.load(std::sync::atomic::Ordering::Acquire) { return Ok(()); }
-            Err(crate::error::AppError::Network("WS not yet implemented".into()))
-        }
-        _ = shutdown_notify.notified() => Ok(())
-    }
-}
-
-async fn try_http_sync(
-    http: &crate::sync::http::HttpFallback,
-    session_id: &str,
-    db_conn: &Arc<Mutex<rusqlite::Connection>>,
-    _notify: &Arc<Notify>,
-    _shutdown: &Arc<AtomicBool>,
-    shutdown_notify: &Arc<Notify>,
-    status_tx: &tokio::sync::watch::Sender<SyncStatus>,
-) -> AppResult<()> {
-    use crate::store::outbox;
-
-    let _ = status_tx.send(SyncStatus {
-        connection: SyncConnection::HttpFallback,
-        pending: 0,
-        last_ack_at: None,
-        last_error: None,
-    });
-
-    // Flush pending events in batches of 50
-    loop {
-        let events = {
-            let conn = db_conn.lock().await;
-            outbox::fetch_pending(&conn, session_id, 50).unwrap_or_default()
-        };
-
-        if events.is_empty() {
-            tracing::debug!(session_id = %session_id, "HTTP sync: outbox empty");
-            break;
-        }
-
-        let count = events.len();
-        tracing::info!(session_id = %session_id, count = count, "HTTP sync: flushing pending events");
-
-        match http.send_events(&events).await {
-            Ok(up_to_seq) => {
-                let (marked, pending_now) = {
-                    let conn = db_conn.lock().await;
-                    let m = outbox::mark_sent(&conn, session_id, up_to_seq).unwrap_or(0);
-                    let p = outbox::count_pending(&conn, session_id).unwrap_or(0);
-                    (m, p)
+                    Ok::<(), AppError>(())
+                }.await;
+                let pending = outbox::count_pending(&*db.lock().await, &session_id).unwrap_or(0) as u64;
+                let status = SyncStatus {
+                    connection: if result.is_ok() { SyncConnection::Online } else { SyncConnection::Offline },
+                    pending,
+                    last_ack_at: if result.is_ok() { Some(crate::events::pipeline::now_ms()) } else { None },
+                    last_error: result.err().map(|error| error.to_string()),
                 };
-                tracing::info!(
-                    session_id = %session_id,
-                    up_to_seq = up_to_seq,
-                    marked = marked,
-                    pending_remaining = pending_now,
-                    "HTTP sync: events accepted"
-                );
-                let _ = status_tx.send(SyncStatus {
-                    connection: SyncConnection::HttpFallback,
-                    pending: pending_now,
-                    last_ack_at: Some(crate::events::pipeline::now_ms()),
-                    last_error: None,
-                });
-                if count < 50 {
-                    break; // flushed all
-                }
+                status_tx.send_replace(status.clone());
+                let _ = app.emit("sync-status", status);
             }
-            Err(e) => {
-                tracing::warn!(session_id = %session_id, error = %e, "HTTP sync: send_events failed");
-                let _ = status_tx.send(SyncStatus {
-                    connection: SyncConnection::Offline,
-                    pending: count as u64,
-                    last_ack_at: None,
-                    last_error: Some(e.to_string()),
-                });
-                return Err(e);
-            }
-        }
-    }
-
-    tokio::select! {
-        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => Ok(()),
-        _ = shutdown_notify.notified() => Ok(())
+        }));
     }
 }
