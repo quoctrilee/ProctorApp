@@ -20,12 +20,22 @@ interface SessionInfo {
 function Join() {
   const navigate = useNavigate();
   const setSession = useAppStore((s) => s.setSession);
+  const appVersion = useAppStore((s) => s.appVersion);
   const devMode = useAppStore((s) => s.devMode);
   const [code, setCode] = useState("");
   const [studentName, setStudentName] = useState("");
   const [studentId, setStudentId] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [canRecover, setCanRecover] = useState(false);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    void invoke<unknown>("session_get_recovery").then((session) => {
+      if (mounted) setCanRecover(Boolean(session));
+    }).catch(console.error);
+    return () => { mounted = false; };
+  }, []);
 
   // Listen for deep link events
   useEffect(() => {
@@ -36,6 +46,10 @@ function Join() {
         setError(null);
       }
     });
+
+    void invoke<string | null>("startup_exam_code").then((examCode) => {
+      if (examCode) setCode((current) => current || examCode);
+    }).catch(console.error);
 
     return () => {
       unlisten.then((fn) => fn());
@@ -139,8 +153,18 @@ function Join() {
             {loading ? "..." : vi.join.submit}
           </button>
         </form>
+        {canRecover && (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => navigate("/recovery")}
+            className="w-full text-center text-sm text-blue-600 underline disabled:opacity-50"
+          >
+            Xem phiên thi trước
+          </button>
+        )}
         <div className="text-center text-xs text-gray-400">
-          {vi.app.version} 0.1.0
+          {vi.app.version} {appVersion}
         </div>
         {devMode && (
           <div className="text-center text-xs font-bold text-orange-500 bg-orange-50 dark:bg-orange-900/20 px-2 py-1 rounded">

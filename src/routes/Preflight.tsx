@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import vi from "@/i18n/vi";
 
 interface CheckResult {
@@ -15,10 +16,13 @@ interface PreflightReport {
 }
 
 const checkLabels: Record<string, string> = {
+  server_reachable: "Kết nối máy chủ",
+  webview2_runtime: "Microsoft Edge WebView2",
   os_version: vi.preflight.checks.os_supported,
   single_monitor: vi.preflight.checks.single_display,
   not_vm: vi.preflight.checks.vm,
   not_remote_desktop: vi.preflight.checks.remote_session,
+  blocked_processes: "Ứng dụng bị cấm",
   clock_integrity: vi.preflight.checks.clock_sync,
 };
 
@@ -26,64 +30,57 @@ function Preflight() {
   const navigate = useNavigate();
   const [report, setReport] = useState<PreflightReport | null>(null);
   const [loading, setLoading] = useState(true);
-  const [starting, setStarting] = useState(false);
+
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const startingRef = useRef(false);
-  const autoStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const startExamOnce = async () => {
-    if (startingRef.current) return;
-    startingRef.current = true;
-    setStarting(true);
-    if (autoStartTimerRef.current) {
-      clearTimeout(autoStartTimerRef.current);
-      autoStartTimerRef.current = null;
-    }
-    try {
-      await invoke("session_start");
-      navigate("/running");
-    } catch (e) {
-      console.error("session_start error:", e);
-      setError(String(e));
-      startingRef.current = false;
-      setStarting(false);
-    }
-  };
-
   const runChecks = async () => {
-    if (autoStartTimerRef.current) {
-      clearTimeout(autoStartTimerRef.current);
-      autoStartTimerRef.current = null;
-    }
     setLoading(true);
     setError(null);
     setReport(null);
     try {
       const result = await invoke<PreflightReport>("preflight_run");
       setReport(result);
-      if (result.all_passed) {
-        autoStartTimerRef.current = setTimeout(() => {
-          void startExamOnce();
-        }, 1500);
-      }
     } catch (err) {
-      setError(String(err));
+      const errStr = String(err);
+      // Parse error để hiển thị tiếng Việt
+      if (errStr.includes("INVALID_STATE")) {
+        setError("Lỗi trạng thái phiên. Vui lòng thử lại hoặc tạo phiên mới.");
+      } else if (errStr.includes("No active session")) {
+        setError("Không có phiên thi nào đang hoạt động. Vui lòng tham gia lại.");
+      } else {
+        setError(errStr);
+      }
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    const subscription = listen<string>("preflight-process-blocked", ({ payload }) => {
+      setReport((current) => current && ({
+        all_passed: false,
+        checks: current.checks.map((check) => check.id === "blocked_processes"
+          ? { ...check, passed: false, message: payload }
+          : check),
+      }));
+    });
     void runChecks();
-    return () => {
-      if (autoStartTimerRef.current) {
-        clearTimeout(autoStartTimerRef.current);
-      }
-    };
+    return () => { void subscription.then((unlisten) => unlisten()); };
   }, []);
 
-  const handleStart = () => {
-    void startExamOnce();
+  const handleCancel = async () => {
+    if (!confirm("Bạn có chắc muốn hủy phiên thi này? Bạn sẽ phải tham gia lại.")) {
+      return;
+    }
+    setCancelling(true);
+    try {
+      await invoke("session_cancel");
+      navigate("/");
+    } catch (err) {
+      console.error("session_cancel error:", err);
+      setError("Không thể hủy phiên: " + String(err));
+      setCancelling(false);
+    }
   };
 
   return (
@@ -99,7 +96,22 @@ function Preflight() {
         )}
 
         {error && (
-          <div className="p-3 bg-red-50 dark:bg-red-900/30 text-red-700 rounded-lg text-sm">{error}</div>
+          <div className="space-y-3">
+            <div className="p-3 bg-red-50 dark:bg-red-900/30 text-red-700 rounded-lg text-sm">
+              <p className="font-medium mb-1">❌ Lỗi kiểm tra hệ thống</p>
+              <p>{error}</p>
+            </div>
+            <div className="text-xs text-gray-500 text-center space-y-2">
+              <p>Vui lòng thử lại hoặc liên hệ giám thị nếu vấn đề vẫn tiếp diễn.</p>
+              <p>Hoặc bạn có thể <button
+                onClick={handleCancel}
+                disabled={cancelling}
+                className="text-blue-600 hover:underline font-medium"
+              >
+                hủy phiên này
+              </button> và tham gia lại.</p>
+            </div>
+          </div>
         )}
 
         {report && (
@@ -130,26 +142,42 @@ function Preflight() {
                 </div>
               </div>
             ))}
+
+            {report.all_passed && (
+              <div className="mt-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
+                <p className="text-sm text-blue-700 dark:text-blue-300 text-center">
+                  Hệ thống đã sẵn sàng. Vui lòng chờ giáo viên bắt đầu phiên thi.
+                </p>
+              </div>
+            )}
+
+            {!report.all_passed && (
+              <div className="mt-4 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-lg">
+                <p className="text-sm text-amber-700 dark:text-amber-300 text-center">
+                  ⚠️ Một số kiểm tra chưa đạt yêu cầu. Vui lòng khắc phục và kiểm tra lại.
+                </p>
+              </div>
+            )}
           </div>
         )}
 
         <div className="flex gap-3">
-          <button
-            onClick={runChecks}
-            disabled={loading || starting}
-            className="flex-1 py-2 px-4 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50"
-          >
-            {vi.preflight.recheck}
-          </button>
-          {report?.all_passed && (
+          {!cancelling && (
             <button
-              onClick={handleStart}
-              disabled={starting}
-              className="flex-1 py-2 px-4 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 font-medium"
+              onClick={handleCancel}
+              className="flex-1 py-2 px-4 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50"
             >
-              {starting ? "..." : vi.preflight.start}
+              Rời phòng thi
             </button>
           )}
+          <button
+            onClick={runChecks}
+            disabled={loading || cancelling}
+            className="flex-1 py-2 px-4 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-50"
+          >
+            {loading ? "..." : vi.preflight.recheck}
+          </button>
+
         </div>
       </div>
     </div>

@@ -56,8 +56,8 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set) => ({
   appVersion: "0.1.0",
-  devMode: true,
-  serverBaseUrl: "http://127.0.0.1:8787",
+  devMode: false,
+  serverBaseUrl: "http://127.0.0.1:5001",
   session: null,
   sessionState: "IDLE",
   setSession: (session) => set({ session, sessionState: session?.state ?? "IDLE" }),
@@ -172,10 +172,10 @@ export async function initStore(): Promise<() => void> {
 
   // Listen to HUD notices
   try {
-    const u = await listen<{ text: string; level: string; sticky?: boolean }>("hud-notice", (ev) => {
+    const u = await listen<{ id?: string; text: string; level: string; sticky?: boolean }>("hud-notice", (ev) => {
       const p = ev.payload;
       useAppStore.getState().addNotice({
-        id: crypto.randomUUID(),
+        id: p.id ?? crypto.randomUUID(),
         text: p.text,
         level: p.level as HudNotice["level"],
         sticky: p.sticky,

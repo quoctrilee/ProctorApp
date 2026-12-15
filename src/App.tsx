@@ -1,4 +1,5 @@
-import { Routes, Route } from "react-router-dom";
+import { Routes, Route, useLocation } from "react-router-dom";
+import { useAppStore } from "./store";
 import Join from "./routes/Join";
 import Consent from "./routes/Consent";
 import Preflight from "./routes/Preflight";
@@ -8,7 +9,22 @@ import Recovery from "./routes/Recovery";
 import Hud from "./routes/Hud";
 
 function App() {
+  const location = useLocation();
+  const notices = useAppStore((state) => state.notices);
+  const removeNotice = useAppStore((state) => state.removeNotice);
+  const inWaitingRoom = ["/consent", "/preflight"].includes(location.pathname);
   return (
+    <>
+    {inWaitingRoom && notices.length > 0 && (
+      <aside aria-label="Thông báo của giáo viên" className="fixed right-4 top-4 z-10 max-w-sm space-y-2">
+        {notices.slice(-3).map((notice) => (
+          <div key={notice.id} role="status" className="flex gap-3 rounded-md border bg-white p-3 text-sm shadow dark:bg-slate-900">
+            <span>{notice.text}</span>
+            <button className="self-start" aria-label="Đóng thông báo" onClick={() => removeNotice(notice.id)}>×</button>
+          </div>
+        ))}
+      </aside>
+    )}
     <Routes>
       <Route path="/" element={<Join />} />
       <Route path="/consent" element={<Consent />} />
@@ -18,6 +34,7 @@ function App() {
       <Route path="/recovery" element={<Recovery />} />
       <Route path="/hud" element={<Hud />} />
     </Routes>
+    </>
   );
 }
 

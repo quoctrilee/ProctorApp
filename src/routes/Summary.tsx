@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "@/store";
@@ -17,22 +17,50 @@ function Summary() {
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const recentEvents = useAppStore((s) => s.recentEvents);
   const resetSession = useAppStore((s) => s.resetSession);
+  const sessionId = useAppStore((s) => s.session?.sessionId);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState("");
+  const syncComplete = syncStatus.connection === "online" && syncStatus.pending === 0;
+  const syncing = retrying || syncStatus.connection === "connecting";
 
+  // Poll sync status every 500ms until all events are synced
   useEffect(() => {
-    invoke<RawSyncStatus>("sync_get_status")
-      .then((st) => {
+    const pollStatus = async () => {
+      try {
+        const st = await invoke<RawSyncStatus>("sync_get_status");
         setSyncStatus({
           connection: st.connection,
           pending: Number(st.pending ?? 0),
           lastAckAt: st.last_ack_at,
           lastError: st.last_error,
         });
-      })
-      .catch(() => {});
+
+      } catch (err) {
+        console.error("Failed to get sync status:", err);
+      }
+    };
+
+    pollStatus();
+    const interval = setInterval(pollStatus, 500);
+
+    return () => clearInterval(interval);
   }, [setSyncStatus]);
 
+  async function retry() {
+    if (!sessionId) return;
+    setRetrying(true);
+    setRetryError("");
+    try {
+      await invoke("sync_retry_now", { sessionId });
+    } catch {
+      setRetryError("Chưa thể xác nhận kết thúc với máy chủ. Vui lòng thử lại.");
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   const handleExit = () => {
-    if (syncStatus.pending > 0) {
+    if (!syncComplete) {
       if (!confirm(vi.summary.confirmExit)) return;
     }
     invoke("app_exit").catch(() => {
@@ -61,20 +89,41 @@ function Summary() {
           <div className="flex justify-between p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
             <span className="text-gray-600 dark:text-gray-400">{vi.summary.syncStatus}</span>
             <span
-              className={`font-medium ${
-                syncStatus.pending === 0 ? "text-green-600" : "text-amber-600"
+              className={`font-medium flex items-center gap-2 ${
+                syncComplete ? "text-green-600" : "text-amber-600"
               }`}
             >
-              {syncStatus.pending === 0
+              {syncing && syncStatus.pending > 0 && (
+                <span className="inline-block w-4 h-4 border-2 border-amber-600 border-t-transparent rounded-full animate-spin" />
+              )}
+              {syncComplete
                 ? vi.summary.synced
-                : vi.summary.pending.replace("{count}", String(syncStatus.pending))}
+                : syncStatus.pending > 0
+                  ? vi.summary.pending.replace("{count}", String(syncStatus.pending))
+                  : "Chờ máy chủ xác nhận"}
             </span>
           </div>
         </div>
 
-        {syncStatus.pending > 0 && (
-          <div className="p-3 bg-amber-50 dark:bg-amber-900/20 text-amber-700 rounded-lg text-sm animate-pulse">
-            {vi.summary.pending.replace("{count}", String(syncStatus.pending))}
+        {syncing && syncStatus.pending > 0 && (
+          <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 rounded-lg text-sm flex items-center gap-2">
+            <span className="inline-block w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+            <span>Đang đồng bộ dữ liệu với máy chủ... {syncStatus.pending} sự kiện còn lại</span>
+          </div>
+        )}
+
+        {syncComplete && syncStatus.pending === 0 && (
+          <div className="p-3 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300 rounded-lg text-sm font-medium animate-pulse">
+            ✅ Đã đồng bộ hoàn tất! Tất cả dữ liệu đã được gửi lên máy chủ an toàn.
+          </div>
+        )}
+
+        {!syncComplete && (retryError || syncStatus.lastError) && (
+          <div className="p-3 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300 rounded-lg text-sm">
+            <p role="status">{retryError || "Chưa thể đồng bộ phiên với máy chủ."}</p>
+            {sessionId && <button onClick={() => void retry()} disabled={retrying} className="mt-2 font-medium underline">
+              {retrying ? "Đang gửi lại…" : "Gửi lại"}
+            </button>}
           </div>
         )}
 

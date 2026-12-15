@@ -9,6 +9,7 @@ interface RawSnapshot {
   exam?: { title?: string; ends_at?: number | null };
   student?: { id?: string; name?: string };
   started_at?: number | null;
+  clock_offset_ms?: number;
 }
 
 interface RawSyncStatus {
@@ -58,7 +59,7 @@ function Hud() {
             studentName: snap.student?.name ?? "",
             studentId: snap.student?.id ?? "",
             state: (snap.state as "IN_PROGRESS") ?? "IN_PROGRESS",
-            endsAt: snap.exam?.ends_at ?? null,
+            endsAt: snap.exam?.ends_at ? snap.exam.ends_at - (snap.clock_offset_ms ?? 0) : null,
             startedAt: snap.started_at ?? Date.now(),
           });
         }
@@ -79,9 +80,13 @@ function Hud() {
 
   // Live countdown / elapsed timer
   useEffect(() => {
+    const deadline = session?.endsAt
+      ? performance.now() + session.endsAt - Date.now()
+      : null;
     const update = () => {
-      if (session?.endsAt && session.endsAt > 0) {
-        setClockText(formatClock(session.endsAt - Date.now()));
+      if (deadline !== null) {
+        const remaining = deadline - performance.now();
+        setClockText(formatClock(remaining));
       } else if (session?.startedAt) {
         setClockText(formatClock(Date.now() - session.startedAt));
       } else {
@@ -113,7 +118,7 @@ function Hud() {
     try {
       await invoke("session_finish");
     } catch (err) {
-      console.error("session_finish:", err);
+      console.error("[HUD] session_finish error:", err);
       setFinishStep("idle");
       addNotice({
         id: "finish-err",
