@@ -1,5 +1,23 @@
 # Testing Log
 
+## Kiểm tra webcam trong phiên thi trên Windows x64
+
+1. Mở phòng trên dashboard và tham gia bằng ProctorApp. Để phòng ở trạng thái chờ. Webcam bật mặc định.
+2. Chọn **Đồng ý điều khoản và cho phép webcam**. Nếu Windows từ chối quyền, chọn **Mở cài đặt camera**, bật quyền cho ứng dụng máy tính, rồi quay lại chọn đồng ý lần nữa. Camera vẫn đóng ở màn điều khoản và phòng chờ.
+3. Sau khi kiểm tra hệ thống hoàn tất, bắt đầu phiên bằng dashboard. Xác nhận webcam mở và preview xuất hiện. Nếu quyền bị thu hồi trong phòng chờ, ứng dụng đưa thí sinh về màn điều khoản. Khi khôi phục phiên, thí sinh cần đồng ý lại.
+4. Quay đầu để xem khung xanh ngọc, 6 điểm, yaw và pitch. Đưa điện thoại vào khung hình để xem nhãn màu cam và độ tin cậy. Thử **Ẩn xem trước** và **Hiện xem trước** khi đang nhập đáp án. Trang thi phải giữ nguyên dữ liệu, không có phần bị che. Phân tích vẫn tiếp tục khi ẩn.
+5. Thử mất tín hiệu và kết nối lại camera. Khi kết thúc bài, cửa sổ thi phải đóng, thiết bị phải được nhả. Dùng `{"webcam":{"enabled":false}}` trước khi bắt đầu một phiên khác để kiểm tra luồng tắt webcam.
+
+Nếu camera không mở được, kiểm tra quyền camera cho ứng dụng desktop trong Windows, thiết bị mặc định và ứng dụng đang giữ camera. Máy cần có Windows Media Foundation. Không cần cài Python, ONNX Runtime hoặc OpenCV trên máy thí sinh.
+
+Xác nhận các lời nhắc và lỗi webcam chỉ xuất hiện tại máy thí sinh. Kiểm tra hàng đợi đồng bộ sau khi kết thúc phiên để xác nhận không phát sinh sự kiện webcam.
+
+### Build và kiểm tra tích hợp
+
+- Dùng Rust ≥ 1.92 với MSVC x64, Visual Studio Build Tools có C++ và bộ thư viện phân phối x64. Lần build đầu cần `curl.exe` và `tar.exe` của Windows. [Script build](../src-tauri/webcam_build.rs) tải OpenCV 4.12.0 và ONNX Runtime 1.23.2 từ bản phát hành chính thức, kiểm tra SHA-256 và giải nén vào `src-tauri/target/webcam-sdk`. Nếu build ngoại tuyến, đặt sẵn hai gói theo đúng tên tệp và mã băm trong script.
+- Từ gốc dự án, chạy `pnpm.cmd tauri dev` để phát triển hoặc `pnpm.cmd tauri build --bundles nsis --ci` để tạo bộ cài. Chỉ chạy thử chế độ khóa thi trong môi trường phù hợp.
+- Chạy `cargo test --manifest-path src-tauri/Cargo.toml --lib webcam` để kiểm tra kết nối, dùng chung tensor, kết quả từ 24 tensor thô, bố cục, trạng thái preview và khởi tạo hai session. Các kiểm tra này không mở webcam hoặc chạy suy luận trên model.
+
 ## Bản người dùng Windows
 
 - Từ thư mục gốc chạy `pnpm tauri build`. Bộ cài NSIS x64 nằm trong

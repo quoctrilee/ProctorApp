@@ -1,12 +1,16 @@
 # Đặc tả tích hợp một webcam với hai model ONNX trong Rust
 
-**Bản 0.2 · Chờ duyệt · 15/12/2026**
+**Bản 0.4 · Tích hợp phiên thi trên Windows x64**
+
+Webcam bật mặc định theo policy của ứng dụng. Giáo viên có thể tắt cho từng phiên bằng mục **Cập nhật policy** với `{"webcam":{"enabled":false}}` trước khi bắt đầu. [Hướng dẫn kiểm tra webcam trong phiên thi](TESTING.md#kiểm-tra-webcam-trong-phiên-thi-trên-windows-x64) mô tả luồng cấp quyền và mở camera.
+
+Bản 0.3 bổ sung [ô xem trước webcam ở góc dưới bên phải](#5-ô-xem-trước-webcam-trong-cửa-sổ-thi) để hiển thị đồng thời kết quả của hai model. Trang thi có vùng hiển thị riêng để người dùng thao tác được với các nút ở góc dưới.
 
 **Hai model dùng chung được một khung hình từ Rust.** Cả hai nhận cùng tensor `images`. Mỗi model trả một tensor `output0` riêng. Rust giải mã từng tensor theo đúng số kênh rồi ghép kết quả của cùng `frame_id`. Giữ nguyên cả bốn tệp trong [models/models/](../src-tauri/models/models/). Không cần train lại, export lại hay gộp hai model.
 
 [model.json](../src-tauri/models/models/model.json) khai báo hai đầu vào giống nhau. Trong [Recognition.infer](../src-tauri/models/recognition.py#L125), dòng 130 tạo `blob`, dòng 137 truyền `blob` cho `pose6` và dòng 143 truyền chính `blob` đó cho `objects` khi đến lượt quét. Đây là cơ sở để áp dụng cùng cách xử lý trong Rust.
 
-**Phạm vi duyệt** gồm cách lấy một khung hình, chia sẻ đầu vào, đọc hai đầu ra và trả kết quả cho ProctorApp. Chất lượng nhận dạng đã được chủ dự án kiểm tra. Hiện ứng dụng Rust chưa có luồng webcam và suy luận ONNX nên chưa có số đo tốc độ hoặc kết quả Rust thực tế.
+**Phạm vi tích hợp** gồm cách lấy một khung hình, chia sẻ đầu vào, đọc hai đầu ra và vẽ kết quả lên đúng hình webcam trong cửa sổ thi. [Bộ xử lý Rust](../src-tauri/src/monitors/webcam/mod.rs) dùng [cầu nối OpenCV](../src-tauri/native/vision.cpp) cho Media Foundation, xử lý ảnh và PnP. Chưa đo tốc độ trên thiết bị webcam thật.
 
 ## 1. Luồng xử lý một khung hình
 
@@ -24,8 +28,8 @@ Một webcam → Rust đọc khung N một lần → RGB đã lật gương, fra
                           Góc và độ lệch            │
                                   └────────┬────────┘
                                  FrameResult của N
-                                           │
-                               Luật cảnh báo → HUD
+                                  ├→ Luật cảnh báo → HUD
+                                  └→ Ghép với ảnh N → Ô xem trước
 ```
 
 - Rust giữ **một kết nối camera** và khởi tạo hai session ONNX Runtime một lần. Đề xuất chạy tuần tự trên CPU với cùng vùng dữ liệu đầu vào chỉ đọc. Không cần mở hai webcam hoặc chạy hai luồng suy luận song song.
@@ -113,13 +117,68 @@ Ví dụ dưới đây lấy từ `frame_id=1` trong kết quả tham chiếu c�
 }
 ```
 
-## 5. Tích hợp và tiêu chí nghiệm thu sau duyệt
+## 5. Ô xem trước webcam trong cửa sổ thi
 
-- [Cargo.toml](../src-tauri/Cargo.toml) chưa có thư viện suy luận. Đề xuất Rust thu hình qua Windows Media Foundation, chạy ONNX Runtime CPU và dùng OpenCV cho resize, NMS và PnP. [Cấu hình NSIS](../src-tauri/tauri.conf.json) cần đóng gói 4 tệp runtime và các DLL cần thiết. Python chỉ là tài liệu tham chiếu.
-- `WebcamMonitor` trong [nhóm monitor](../src-tauri/src/monitors/mod.rs) dự kiến nhận `FrameResult` trong RAM. Chỉ mở thiết bị khi policy bật và người dùng đã đồng ý. Khi kết thúc phiên, nhả thiết bị và bỏ kết quả trả muộn. HUD nhận trạng thái và lời nhắc, [EventPipeline](../src-tauri/src/events/pipeline.rs) nhận sự kiện tổng hợp. Không chuyển tensor, video hay tọa độ khuôn mặt vào nhật ký hoặc trang thi.
+Khi webcam được bật, người dùng đã đồng ý và phiên chuyển sang `InProgress`, ProctorApp tự hiện **một ô xem trước ở góc dưới bên phải**. Người xem có thể thấy các điểm mốc di chuyển khi quay đầu và khung vật thể xuất hiện khi đưa điện thoại vào ảnh.
+
+```text
+┌──────────────────────────────────────────────────────────────────┐
+│ HUD 40 px                 [Ẩn xem trước]   [Tải lại]   [Nộp bài] │
+├───────────────────────────────────────────┬──────────────────────┤
+│                                           │                      │
+│          WebView trang thi                │                      │
+│                                           │                      │
+│          Câu hỏi và đáp án                │  Pose6 · 1 mặt       │
+│                                           │  Yaw +12°  Pitch −4° │
+│                                           │  Objects · 2 vật thể │
+│                                           │ ┌──────────────────┐ │
+│                                           │ │ Webcam trực tiếp │ │
+│                                           │ │  Mặt + 6 điểm    │ │
+│  [Câu trước]                  [Câu tiếp]  │ │  Điện thoại 92%  │ │
+│                                           │ └──────────────────┘ │
+└───────────────────────────────────────────┴──────────────────────┘
+```
+
+### 5.1 Bố cục không che đề thi
+
+Trong [exam_window.rs](../src-tauri/src/webview/exam_window.rs), giữ `hud` cao 40 px trên toàn chiều rộng. Bên dưới, Rust chia diện tích thành hai hình chữ nhật liền kề. WebView `exam` chứa trang thi bên trái. WebView nội bộ `webcam-preview` ở cột phải, căn cụm thông số và ảnh sát đáy cột. Không chèn nội dung vào DOM của đề thi, không đặt cửa sổ nổi lên trên đề.
+
+| Kích thước cửa sổ theo px logic | Khung ảnh 4∶3 | Chiều rộng trang thi còn lại |
+|---|---:|---:|
+| 1280 × 720 | 320 × 240 | 936 px |
+| 1366 × 768 | 340 × 255 | 1.002 px |
+| 1536 × 864 | 384 × 288 | 1.128 px |
+| 1920 × 1080 | 448 × 336 | 1.448 px |
+
+- Đề xuất chiều rộng khung ảnh bằng 25% chiều rộng cửa sổ, làm tròn xuống bội số 4, tối đa 448 px. Cột phải cộng thêm 12 px lề mỗi bên. Đáy ảnh cách đáy cửa sổ 12 px. Các kích thước dùng px logic sau khi tính tỉ lệ hiển thị Windows.
+- Trên màn hình hẹp, thu nhỏ ảnh theo cùng tỉ lệ. Nếu thiếu chiều cao, giảm đồng thời cả hai chiều của khung để đủ chỗ cho các dòng thông số và lề. Dùng cùng phép tính khi tạo cửa sổ, đổi kích thước, thay đổi DPI và ẩn hoặc hiện preview.
+- Nút **Ẩn xem trước** trên [HUD](../src/routes/Hud.tsx) trả lại toàn bộ chiều rộng cho `exam`. Nút **Hiện xem trước** khôi phục bố cục. Giữ nguyên WebView thi đang mở, nội dung đã nhập và luồng giám sát. Khi webcam tắt, ẩn cả nút và cột phải.
+
+### 5.2 Nội dung demo hai model
+
+| Nguồn | Vẽ trên cùng ảnh webcam | Thông số phía trên khung ảnh |
+|---|---|---|
+| `pose6` | Khung mặt màu xanh ngọc và 6 chấm có viền tương phản trên mỗi mặt. | Số mặt, yaw và pitch theo độ có dấu. Hiện `—` cho góc `null`. |
+| `objects` | Khung màu cam kèm tên tiếng Việt và độ tin cậy, ví dụ **Điện thoại 92%**, **Người 96%**. | Tổng số vật thể khi đã quét. Hiện **Chưa quét** khi `objects_scanned=false`. |
+
+Ảnh giữ đúng chiều gương và tỉ lệ gốc. Hiển thị trọn ảnh trong khung theo kiểu `contain`. Dùng nền đậm dưới nhãn, giữ nhãn trong khung và tránh che các điểm mốc trên mặt.
+
+Vẽ theo tọa độ chuẩn hóa ở mục 4 và kích thước phần ảnh thực sau khi căn giữa. Ví dụ, ảnh 16∶9 trong khung 320 × 240 chiếm 320 × 180 px với khoảng trống 30 px ở trên và dưới. Điểm `(x,y)` trên ảnh tương ứng `(320x, 30 + 180y)` trong khung. Không lật lần hai hoặc lấy tọa độ trên tensor 640 × 640 để vẽ trực tiếp.
+
+### 5.3 Đồng bộ hình và kết quả
+
+- Rust ghép ảnh RGB chính đã thu nhỏ với dữ liệu hiển thị từ `FrameResult` có cùng `frame_id`. Không đổi cấu trúc ở mục 4. Mỗi lần cập nhật, thay đồng thời ảnh, khung nhận dạng và số liệu. Khi không có phát hiện hoặc bỏ lượt quét, xóa các khung tương ứng của lượt trước.
+- Chỉ chuyển dữ liệu trong RAM đến WebView nội bộ `webcam-preview` qua IPC riêng. Không cấp quyền webcam cho trang `exam`, không dùng `getUserMedia`, không phát ảnh qua sự kiện chung, không ghi ảnh ra đĩa hoặc gửi lên server. Preview dùng lại kết quả hiện có, không thêm lượt suy luận.
+- Chỉ giữ gói hình mới nhất. Khi ẩn, dừng tạo và gửi ảnh xem trước nhưng vẫn xử lý cảnh báo. Khi hiện lại, chờ khung mới. Lúc khởi tạo hiện **Đang chờ hình ảnh**. Khi camera gián đoạn, xóa ảnh và khung cũ, hiện **Mất tín hiệu webcam**. Khi kết thúc phiên, ngừng gửi và hủy WebView xem trước cùng cửa sổ thi.
+
+## 6. Tích hợp và tiêu chí nghiệm thu
+
+- [Cargo.toml](../src-tauri/Cargo.toml) dùng `ort` với ONNX Runtime CPU. Rust thực hiện NMS. [Cấu hình NSIS](../src-tauri/tauri.conf.json) đóng gói 4 tệp model và các DLL cần thiết. Python chỉ là tài liệu tham chiếu.
+- Khi thí sinh đồng ý điều khoản, ứng dụng kiểm tra quyền camera và yêu cầu cấp quyền nếu Windows hỗ trợ hộp thoại. Thí sinh có thể mở cài đặt Windows nếu quyền bị chặn. Ứng dụng kiểm tra lại quyền trước khi bắt đầu thi mà chưa mở camera.
+- `WebcamMonitor` chỉ mở thiết bị khi phiên chuyển sang `InProgress` và đã được cấp quyền. Khi kết thúc phiên, monitor nhả thiết bị và bỏ kết quả trả muộn. HUD và preview hiển thị cảnh báo, trạng thái và kết quả nhận diện tại máy. Dữ liệu webcam nằm trong RAM và không đi vào hàng đợi đồng bộ.
 - Nếu sai tên, kiểu, kích thước tensor, khác `frame_id` hoặc một nhánh bắt buộc lỗi, loại kết quả của khung đó và báo lỗi kỹ thuật. Không dùng dữ liệu khung trước, không biến lỗi thành `face_count=0` hay `objects_scanned=false`.
 
-Nghiệm thu tập trung vào phần kết nối Rust. Có thể dùng nguồn ảnh giả, hai session giả và [tensor thô có sẵn](../src-tauri/models/golden_test/raw/) để kiểm tra đúng dữ liệu mà không chạy lại model.
+Nghiệm thu tập trung vào kết nối Rust và hiển thị preview. Có thể dùng nguồn ảnh giả, hai session giả và [tensor thô có sẵn](../src-tauri/models/golden_test/raw/) để kiểm tra dữ liệu mà không chạy lại model.
 
 | Tình huống | Điều kiện đạt |
 |---|---|
@@ -127,5 +186,8 @@ Nghiệm thu tập trung vào phần kết nối Rust. Có thể dùng nguồn �
 | Khung N+1 đến khi đang xử lý N | Kết quả N chỉ chứa dữ liệu của N. Khung đang chờ có thể bị thay thế toàn bộ. |
 | Hai tensor cùng tên `output0` | Giải mã đúng nhánh 17 và 84 kênh, đúng thứ tự điểm, đúng ID lớp và cùng hệ tọa độ. |
 | Không có mặt, nhiều mặt, PnP lỗi, quét rỗng hoặc bỏ quét | Cấu trúc và giá trị `null`, `[]`, `objects_scanned` đúng mục 4. Lỗi thiết bị hoặc lỗi session đi theo đường lỗi riêng. |
+| Bố cục và thao tác | Ở các kích thước mục 5 và DPI 100%, 125%, 150%, hai vùng không giao nhau. Cuộn, nhập đáp án và bấm nút sát góc dưới bên phải của đề được bình thường. Ẩn và hiện preview không tải lại bài, không gây cảnh báo mất focus. |
+| Demo hai model | Dùng ảnh và kết quả mẫu cùng ID để kiểm tra ảnh 4∶3 và 16∶9. Khung mặt, 6 điểm và khung vật thể bám đúng vị trí sau khi đổi kích thước. Ảnh N không hiển thị kết quả N−1. |
+| Vòng đời preview | Chỉ một kết nối webcam. Ẩn preview không dừng suy luận. Khi mất tín hiệu không còn hình cũ. Khi kết thúc phiên không còn gói hình gửi tới giao diện. |
 
-**Đề nghị duyệt** phương án một webcam, hai session dùng chung tensor chính, `mirror-check`, `object_every=1` và một `FrameResult` cho mỗi khung được xử lý. Việc đặt ngưỡng cảnh báo hành vi và đánh giá lại độ chính xác model nằm ngoài phạm vi bản này.
+HUD hiển thị lời nhắc dựa vào khung gần nhất khi không thấy mặt, có nhiều mặt hoặc phát hiện điện thoại. Các lời nhắc chỉ hiển thị tại máy thí sinh.
