@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "models": {
+    "pose6": {
+      "name": "pose6",
+      "file": "pose6.onnx",
+      "version": "1.0.0",
+      "exported_at": "2026-12-15T19:32:00.874654+07:00",
+      "exporter_version": "8.4.237",
+      "sha256": "05f2dc447b9deb62ee892be28da131a5ac7765f0717ec0cc13cefc655d01ce93",
+      "opset": 17,
+      "simplify": true,
+      "num_classes": 1,
+      "input": {
+        "name": "images",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          640,
+          640
+        ],
+        "layout": "NCHW",
+        "color": "RGB",
+        "scale": 0.00392156862745098,
+        "pad": 114
+      },
+      "output": {
+        "name": "output0",
+        "dtype": "float32",
+        "shape": [
+          1,
+          17,
+          8400
+        ]
+      },
+      "license": "AGPL-3.0 License (https://ultralytics.com/license)",
+      "keypoints": [
+        "nose",
+        "chin",
+        "eye_image_left",
+        "eye_image_right",
+        "mouth_image_left",
+        "mouth_image_right"
+      ]
+    },
+    "objects": {
+      "name": "objects",
+      "file": "objects.onnx",
+      "version": "1.0.0",
+      "exported_at": "2026-12-15T19:32:04.470107+07:00",
+      "exporter_version": "8.4.237",
+      "sha256": "a4d3d053038605768cfe71575378b97df805615461eb2539940f7c6605f2ad78",
+      "opset": 17,
+      "simplify": true,
+      "num_classes": 80,
+      "input": {
+        "name": "images",
+        "dtype": "float32",
+        "shape": [
+          1,
+          3,
+          640,
+          640
+        ],
+        "layout": "NCHW",
+        "color": "RGB",
+        "scale": 0.00392156862745098,
+        "pad": 114
+      },
+      "output": {
+        "name": "output0",
+        "dtype": "float32",
+        "shape": [
+          1,
+          84,
+          8400
+        ]
+      },
+      "license": "AGPL-3.0 License (https://ultralytics.com/license)",
+      "labels": "objects.labels.json",
+      "labels_sha256": "8cffa7d3e264701c12a3f513fdd0f4b69096de2d1eb2a12297165e8b10f82e54"
+    }
+  }
+}

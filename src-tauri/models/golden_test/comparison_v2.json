@@ -1,0 +1,96 @@
+[
+  {
+    "image": "frames/empty.png",
+    "original_faces": 0,
+    "original_classes": [],
+    "absolute_difference": {}
+  },
+  {
+    "image": "frames/front.png",
+    "original_faces": 1,
+    "original_classes": [
+      0
+    ],
+    "absolute_difference": {
+      "yaw": 5.012164524254015e-06,
+      "pitch": 3.3632355751489484e-06,
+      "nose_offset": 6.643470772949023e-06,
+      "vertical_offset": 1.3028419608929198e-05
+    }
+  },
+  {
+    "image": "frames/left.png",
+    "original_faces": 1,
+    "original_classes": [
+      0
+    ],
+    "absolute_difference": {
+      "yaw": 4.350106799222431e-06,
+      "pitch": 4.677330941449398e-06,
+      "nose_offset": 5.735638588078018e-06,
+      "vertical_offset": 1.3216903482771158e-05
+    }
+  },
+  {
+    "image": "frames/right.png",
+    "original_faces": 1,
+    "original_classes": [
+      0
+    ],
+    "absolute_difference": {
+      "yaw": 5.367158557589846e-06,
+      "pitch": 1.2936072008251642e-05,
+      "nose_offset": 1.4129320160094494e-05,
+      "vertical_offset": 1.8096983538384848e-05
+    }
+  },
+  {
+    "image": "frames/up.png",
+    "original_faces": 1,
+    "original_classes": [
+      0
+    ],
+    "absolute_difference": {
+      "yaw": 5.789506005271505e-06,
+      "pitch": 1.217721977653241e-05,
+      "nose_offset": 2.1226571083055035e-06,
+      "vertical_offset": 9.646731598422775e-06
+    }
+  },
+  {
+    "image": "frames/down.png",
+    "original_faces": 1,
+    "original_classes": [
+      0
+    ],
+    "absolute_difference": {
+      "yaw": 9.160232755878184e-06,
+      "pitch": 1.143901116051893e-06,
+      "nose_offset": 7.361012414719426e-06,
+      "vertical_offset": 1.2783903414970155e-05
+    }
+  },
+  {
+    "image": "frames/two_faces.png",
+    "original_faces": 2,
+    "original_classes": [
+      0,
+      0
+    ],
+    "absolute_difference": {}
+  },
+  {
+    "image": "frames/people.png",
+    "original_faces": 1,
+    "original_classes": [
+      0,
+      0
+    ],
+    "absolute_difference": {
+      "yaw": 1.2142011515337003e-05,
+      "pitch": 8.344562911766218e-06,
+      "nose_offset": 2.962592101862782e-05,
+      "vertical_offset": 1.9802232984034163e-05
+    }
+  }
+]

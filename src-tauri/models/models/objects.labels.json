@@ -1,0 +1,562 @@
+[
+  {
+    "id": 0,
+    "name": "person",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": true
+  },
+  {
+    "id": 1,
+    "name": "bicycle",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 2,
+    "name": "car",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 3,
+    "name": "motorcycle",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 4,
+    "name": "airplane",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 5,
+    "name": "bus",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 6,
+    "name": "train",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 7,
+    "name": "truck",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 8,
+    "name": "boat",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 9,
+    "name": "traffic light",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 10,
+    "name": "fire hydrant",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 11,
+    "name": "stop sign",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 12,
+    "name": "parking meter",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 13,
+    "name": "bench",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 14,
+    "name": "bird",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 15,
+    "name": "cat",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 16,
+    "name": "dog",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 17,
+    "name": "horse",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 18,
+    "name": "sheep",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 19,
+    "name": "cow",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 20,
+    "name": "elephant",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 21,
+    "name": "bear",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 22,
+    "name": "zebra",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 23,
+    "name": "giraffe",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 24,
+    "name": "backpack",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 25,
+    "name": "umbrella",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 26,
+    "name": "handbag",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 27,
+    "name": "tie",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 28,
+    "name": "suitcase",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 29,
+    "name": "frisbee",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 30,
+    "name": "skis",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 31,
+    "name": "snowboard",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 32,
+    "name": "sports ball",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 33,
+    "name": "kite",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 34,
+    "name": "baseball bat",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 35,
+    "name": "baseball glove",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 36,
+    "name": "skateboard",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 37,
+    "name": "surfboard",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 38,
+    "name": "tennis racket",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 39,
+    "name": "bottle",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 40,
+    "name": "wine glass",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 41,
+    "name": "cup",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 42,
+    "name": "fork",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 43,
+    "name": "knife",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 44,
+    "name": "spoon",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 45,
+    "name": "bowl",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 46,
+    "name": "banana",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 47,
+    "name": "apple",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 48,
+    "name": "sandwich",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 49,
+    "name": "orange",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 50,
+    "name": "broccoli",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 51,
+    "name": "carrot",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 52,
+    "name": "hot dog",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 53,
+    "name": "pizza",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 54,
+    "name": "donut",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 55,
+    "name": "cake",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 56,
+    "name": "chair",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 57,
+    "name": "couch",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 58,
+    "name": "potted plant",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 59,
+    "name": "bed",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 60,
+    "name": "dining table",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 61,
+    "name": "toilet",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 62,
+    "name": "tv",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 63,
+    "name": "laptop",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": true
+  },
+  {
+    "id": 64,
+    "name": "mouse",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 65,
+    "name": "remote",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 66,
+    "name": "keyboard",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 67,
+    "name": "cell phone",
+    "is_phone": true,
+    "prohibited": true,
+    "enabled": true
+  },
+  {
+    "id": 68,
+    "name": "microwave",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 69,
+    "name": "oven",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 70,
+    "name": "toaster",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 71,
+    "name": "sink",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 72,
+    "name": "refrigerator",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 73,
+    "name": "book",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": true
+  },
+  {
+    "id": 74,
+    "name": "clock",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 75,
+    "name": "vase",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 76,
+    "name": "scissors",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 77,
+    "name": "teddy bear",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 78,
+    "name": "hair drier",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  },
+  {
+    "id": 79,
+    "name": "toothbrush",
+    "is_phone": false,
+    "prohibited": false,
+    "enabled": false
+  }
+]
