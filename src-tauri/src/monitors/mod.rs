@@ -106,13 +106,16 @@ impl Drop for ActiveMonitors {
 /// If any monitor fails to start, logs MONITOR_FAILED and emits a warning event,
 /// while allowing other monitors to start and run.
 pub fn start_all_monitors(ctx: MonitorCtx) -> ActiveMonitors {
-    let monitor_list: Vec<Box<dyn Monitor>> = vec![
+    let mut monitor_list: Vec<Box<dyn Monitor>> = vec![
         Box::new(focus::FocusMonitor::new()),
-        Box::new(process::ProcessMonitor::new()),
         Box::new(display::DisplayMonitor::new()),
         Box::new(clipboard::ClipboardMonitor::new()),
         Box::new(power_session::PowerSessionMonitor::new()),
     ];
+
+    if ctx.policy.block_processes {
+        monitor_list.push(Box::new(process::ProcessMonitor::new()));
+    }
 
     let mut started: Vec<Box<dyn Monitor>> = Vec::new();
 
@@ -159,7 +162,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_process_snapshot() {
-        let processes = process::snapshot_processes();
+        let processes = process::snapshot_processes().expect("process snapshot should succeed");
         assert!(!processes.is_empty(), "Process snapshot should not be empty");
         // Verify current process is present
         let current_pid = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };

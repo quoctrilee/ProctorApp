@@ -5,7 +5,7 @@
 
 use tokio::task::JoinHandle;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+use windows::Win32::System::DataExchange::{CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard};
 
 use crate::events::model::{EventSource, RawEvent, Severity};
 use crate::events::pipeline::now_ms;
@@ -14,20 +14,25 @@ use crate::platform::windows::{subscribe, Win32Message};
 
 /// Clear the system clipboard. Retries up to 5 times in case another application holds the clipboard lock.
 pub fn clear_system_clipboard() -> bool {
+    clear_clipboard().is_some()
+}
+
+fn clear_clipboard() -> Option<u32> {
     for _ in 0..5 {
         // SAFETY: OpenClipboard opens the clipboard for examination/modification
         unsafe {
             if OpenClipboard(HWND::default()).is_ok() {
                 // SAFETY: EmptyClipboard removes all data and assigns ownership
-                let _ = EmptyClipboard();
+                let cleared = CountClipboardFormats() == 0 || EmptyClipboard().is_ok();
+                let sequence = GetClipboardSequenceNumber();
                 // SAFETY: CloseClipboard releases the clipboard lock
                 let _ = CloseClipboard();
-                return true;
+                return cleared.then_some(sequence);
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    false
+    None
 }
 
 pub struct ClipboardMonitor {
@@ -71,6 +76,8 @@ impl Monitor for ClipboardMonitor {
         let mut win32_rx = subscribe();
 
         let task = tokio::spawn(async move {
+            let mut cleared_sequence = None;
+            let mut last_reported = None;
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => {
@@ -80,6 +87,12 @@ impl Monitor for ClipboardMonitor {
                     msg = win32_rx.recv() => {
                         match msg {
                             Ok(Win32Message::ClipboardUpdate) => {
+                                let sequence = unsafe { GetClipboardSequenceNumber() };
+                                // Windows also notifies this listener about our own empty operation.
+                                if sequence != 0 && (cleared_sequence == Some(sequence) || last_reported == Some(sequence)) {
+                                    continue;
+                                }
+                                last_reported = Some(sequence);
                                 let now = now_ms();
 
                                 if dev_mode {
@@ -109,7 +122,7 @@ impl Monitor for ClipboardMonitor {
 
                                     // If policy enforces clearing clipboard, clear it after detection
                                     if policy_clear {
-                                        let _ = tokio::task::spawn_blocking(clear_system_clipboard).await;
+                                        cleared_sequence = tokio::task::spawn_blocking(clear_clipboard).await.ok().flatten();
                                     }
                                 }
                             }

@@ -12,7 +12,7 @@ use crate::events::pipeline::now_ms;
 use crate::monitors::{Monitor, MonitorCtx, MonitorError};
 use crate::platform::windows::{
     subscribe, Win32Message, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK, WTS_REMOTE_CONNECT,
 };
 
 pub struct PowerSessionMonitor {
@@ -44,10 +44,12 @@ impl Monitor for PowerSessionMonitor {
         let shutdown = ctx.shutdown.clone();
         let bus = ctx.bus.clone();
         let dev_mode = ctx.dev_mode;
+        let policy = ctx.policy;
 
         let mut win32_rx = subscribe();
 
         let task = tokio::spawn(async move {
+            let mut suspended = None;
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => {
@@ -113,6 +115,12 @@ impl Monitor for PowerSessionMonitor {
                                             let _ = bus.try_send(event);
                                         }
                                     }
+                                    WTS_REMOTE_CONNECT if !dev_mode => {
+                                        let _ = bus.try_send(RawEvent::new(
+                                            "REMOTE_SESSION_DETECTED", EventSource::Os, Severity::Critical,
+                                            serde_json::json!({}), Some("wts_remote_connect".into()),
+                                        ));
+                                    }
                                     _ => {
                                         tracing::debug!(
                                             event_type = event_type,
@@ -125,7 +133,8 @@ impl Monitor for PowerSessionMonitor {
                             Ok(Win32Message::PowerBroadcast { event_type }) => {
                                 let now = now_ms();
                                 match event_type {
-                                    PBT_APMSUSPEND => {
+                                    PBT_APMSUSPEND if suspended != Some(true) => {
+                                        suspended = Some(true);
                                         if dev_mode {
                                             tracing::info!(
                                                 "Dev mode: power.suspend detected (logging only, not emitting)"
@@ -147,7 +156,8 @@ impl Monitor for PowerSessionMonitor {
                                             let _ = bus.try_send(event);
                                         }
                                     }
-                                    PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => {
+                                    PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC if suspended != Some(false) => {
+                                        suspended = Some(false);
                                         if dev_mode {
                                             tracing::info!(
                                                 "Dev mode: power.resume detected (logging only, not emitting)"
@@ -174,7 +184,23 @@ impl Monitor for PowerSessionMonitor {
                                     }
                                 }
                             }
-                            Ok(_) => {} // Ignore other messages
+                            Ok(Win32Message::UsbChange { attached }) if policy.usb_guard && !dev_mode => {
+                                let (kind, severity) = if attached {
+                                    ("USB_DEVICE_ATTACHED", Severity::Warning)
+                                } else {
+                                    ("USB_DEVICE_DETACHED", Severity::Info)
+                                };
+                                let _ = bus.try_send(RawEvent::new(
+                                    kind, EventSource::Os, severity, serde_json::json!({}), None,
+                                ));
+                            }
+                            Ok(Win32Message::TimeChange) if policy.integrity_check && !dev_mode => {
+                                let _ = bus.try_send(RawEvent::new(
+                                    "SYSTEM_TIME_CHANGED", EventSource::Os, Severity::Warning,
+                                    serde_json::json!({}), Some("time_change".into()),
+                                ));
+                            }
+                            Ok(_) => {}
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                                 tracing::warn!("PowerSessionMonitor: broadcast receiver lagged");
                             }

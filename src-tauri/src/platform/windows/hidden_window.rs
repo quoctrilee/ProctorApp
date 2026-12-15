@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::broadcast;
 use windows::core::PCWSTR;
+use windows::Win32::Devices::Usb::GUID_DEVINTERFACE_USB_DEVICE;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -15,6 +16,9 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     PostMessageW, PostQuitMessage, RegisterClassExW, TranslateMessage, UnregisterClassW,
+    RegisterDeviceNotificationW, UnregisterDeviceNotification, DEV_BROADCAST_DEVICEINTERFACE_W,
+    DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE,
+    WM_TIMECHANGE,
     MSG, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
     WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
     WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
@@ -41,7 +45,8 @@ pub const WTS_SESSION_REMOTE_CONTROL: usize = 0x9;
 pub enum Win32Message {
     ClipboardUpdate,
     DisplayChange { width: u32, height: u32 },
-    DeviceChange { event_type: usize },
+    UsbChange { attached: bool },
+    TimeChange,
     WtsSessionChange { event_type: usize, session_id: usize },
     PowerBroadcast { event_type: usize },
 }
@@ -126,10 +131,27 @@ unsafe extern "system" fn hidden_wnd_proc(
             LRESULT(0)
         }
         WM_DEVICECHANGE => {
-            let event_type = wparam.0;
-            tracing::debug!(event_type = event_type, "Hidden window received WM_DEVICECHANGE");
-            route_message(Win32Message::DeviceChange { event_type });
+            if matches!(wparam.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE)
+                && lparam.0 != 0
+            {
+                // The notification contains a DEV_BROADCAST_HDR before the class-specific data.
+                let header = &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::DEV_BROADCAST_HDR);
+                if header.dbch_devicetype == DBT_DEVTYP_DEVICEINTERFACE
+                    && header.dbch_size as usize >= std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>()
+                {
+                    let interface = &*(lparam.0 as *const DEV_BROADCAST_DEVICEINTERFACE_W);
+                    if interface.dbcc_classguid == GUID_DEVINTERFACE_USB_DEVICE {
+                        route_message(Win32Message::UsbChange {
+                            attached: wparam.0 as u32 == DBT_DEVICEARRIVAL,
+                        });
+                    }
+                }
+            }
             LRESULT(1)
+        }
+        WM_TIMECHANGE => {
+            route_message(Win32Message::TimeChange);
+            LRESULT(0)
         }
         WM_WTSSESSION_CHANGE => {
             let event_type = wparam.0;
@@ -239,6 +261,22 @@ pub fn ensure_hidden_window_running() {
                 let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
             }
 
+            let filter = DEV_BROADCAST_DEVICEINTERFACE_W {
+                dbcc_size: std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+                dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+                dbcc_classguid: GUID_DEVINTERFACE_USB_DEVICE,
+                ..Default::default()
+            };
+            let usb_notification = unsafe {
+                RegisterDeviceNotificationW(
+                    windows::Win32::Foundation::HANDLE(hwnd.0),
+                    (&filter as *const DEV_BROADCAST_DEVICEINTERFACE_W).cast(),
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                )
+            };
+            if let Err(error) = &usb_notification {
+                tracing::warn!(%error, "Cannot register USB device notifications");
+            }
             let _ = hwnd_tx.send(Some(SendHwnd(hwnd)));
 
             tracing::info!("Win32 hidden message window created successfully");
@@ -254,6 +292,9 @@ pub fn ensure_hidden_window_running() {
                 }
             }
 
+            if let Ok(handle) = usb_notification {
+                let _ = unsafe { UnregisterDeviceNotification(handle) };
+            }
             // SAFETY: Unregistering window class after message loop exits
             unsafe {
                 let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), hinstance);

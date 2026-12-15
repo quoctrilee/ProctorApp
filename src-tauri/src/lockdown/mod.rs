@@ -35,17 +35,21 @@ impl LockdownManager {
 
     /// Engage all lockdown features using a Send-safe raw HWND value.
     #[cfg(target_os = "windows")]
-    pub fn engage(&mut self, hwnd_raw: isize) {
+    pub fn engage(&mut self, hwnd_raw: isize, lock_keyboard: bool, app: tauri::AppHandle, events: crate::monitors::EventSender) {
         if self.engaged.swap(true, Ordering::AcqRel) {
             return; // already engaged
         }
 
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+
         if self.dev_mode {
-            tracing::warn!("Dev mode: lockdown engage() called but all features are DISABLED");
+            tracing::warn!("Dev mode: lockdown features will LOG ONLY (not block)");
+            // Install hook in dev mode (logs but doesn't block)
+            if lock_keyboard {
+                let _ = keyboard_hook::install_hook(true, app, events);
+            }
             return;
         }
-
-        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
 
         // Apply kiosk window settings
         kiosk::apply_kiosk(hwnd);
@@ -57,9 +61,16 @@ impl LockdownManager {
         foreground_guard::start_foreground_guard(hwnd, stop);
 
         // Install keyboard hook
-        keyboard_hook::install_hook(self.dev_mode);
+        if lock_keyboard && !keyboard_hook::install_hook(false, app.clone(), events) {
+            use tauri::Emitter;
+            let _ = app.emit("hud-notice", serde_json::json!({
+                "level": "warning",
+                "text": "Không thể bật khóa phím tắt",
+                "sticky": true,
+            }));
+        }
 
-        tracing::info!("Lockdown engaged");
+        tracing::info!("Lockdown engaged (production mode)");
     }
 
     /// Disengage all lockdown features.
@@ -69,12 +80,15 @@ impl LockdownManager {
             return; // not engaged
         }
 
-        if self.dev_mode {
-            return;
-        }
-
         #[cfg(target_os = "windows")]
         {
+            // Always uninstall keyboard hook (even in dev mode)
+            keyboard_hook::uninstall_hook();
+
+            if self.dev_mode {
+                return;
+            }
+
             // Stop foreground guard
             if let Some(stop) = self.guard_stop.take() {
                 stop.store(true, Ordering::Release);
@@ -85,9 +99,6 @@ impl LockdownManager {
                 let hwnd = HWND(raw as *mut std::ffi::c_void);
                 kiosk::remove_kiosk(hwnd);
             }
-
-            // Uninstall keyboard hook
-            keyboard_hook::uninstall_hook();
         }
 
         tracing::info!("Lockdown disengaged");

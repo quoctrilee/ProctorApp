@@ -14,6 +14,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use crate::events::model::{EventSource, RawEvent, Severity};
 use crate::events::pipeline::now_ms;
 use crate::monitors::{Monitor, MonitorCtx, MonitorError};
+use crate::session::policy::Policy;
 
 /// Default list of blacklisted process names (lowercase)
 pub const DEFAULT_BLACKLIST: &[&str] = &[
@@ -41,38 +42,41 @@ pub const DEFAULT_BLACKLIST: &[&str] = &[
     "processhacker.exe",
 ];
 
-/// Collect a snapshot of all running processes: returns a map of { exe_name (lowercase) -> pid }
-pub fn snapshot_processes() -> HashMap<String, u32> {
-    let mut processes = HashMap::new();
+pub(crate) fn active_blacklist(policy: &Policy) -> HashSet<String> {
+    if policy.process_blacklist.is_empty() {
+        DEFAULT_BLACKLIST.iter().map(|name| name.to_string()).collect()
+    } else {
+        policy.process_blacklist.iter().map(|name| name.to_lowercase()).collect()
+    }
+}
 
-    // SAFETY: Taking process snapshot of current system
-    let snapshot = match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
-        Ok(s) => s,
-        Err(_) => return processes,
-    };
+/// Collect a snapshot keyed by lowercase executable name.
+pub fn snapshot_processes() -> windows::core::Result<HashMap<String, u32>> {
+    use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
 
-    let mut entry = PROCESSENTRY32W::default();
-    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-
-    // SAFETY: Querying first process entry
-    if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? };
+    let read = || -> windows::core::Result<_> {
+        let mut processes = HashMap::new();
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        unsafe { Process32FirstW(snapshot, &mut entry)? };
         loop {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
             let exe_name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
             processes.insert(exe_name, entry.th32ProcessID);
 
-            // SAFETY: Querying next process entry
-            if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
-                break;
+            match unsafe { Process32NextW(snapshot, &mut entry) } {
+                Ok(()) => {}
+                Err(error) if error.code() == ERROR_NO_MORE_FILES.to_hresult() => break,
+                Err(error) => return Err(error),
             }
         }
-    }
-
-    // SAFETY: Closing snapshot handle
-    unsafe {
-        let _ = CloseHandle(snapshot);
-    }
-
+        Ok(processes)
+    };
+    let processes = read();
+    unsafe { let _ = CloseHandle(snapshot); }
     processes
 }
 
@@ -106,20 +110,7 @@ impl Monitor for ProcessMonitor {
         let bus = ctx.bus.clone();
         let dev_mode = ctx.dev_mode;
 
-        // Build the active blacklist from policy + defaults
-        let mut blacklist: HashSet<String> = ctx
-            .policy
-            .process_blacklist
-            .iter()
-            .map(|s| s.to_lowercase())
-            .collect();
-
-        // If policy blacklist is empty, populate with standard defaults
-        if blacklist.is_empty() {
-            for &item in DEFAULT_BLACKLIST {
-                blacklist.insert(item.to_string());
-            }
-        }
+        let blacklist = active_blacklist(&ctx.policy);
 
         let task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
@@ -137,9 +128,13 @@ impl Monitor for ProcessMonitor {
                     }
                     _ = interval.tick() => {
                         // Run process snapshot in blocking thread pool
-                        let current_processes = tokio::task::spawn_blocking(snapshot_processes)
-                            .await
-                            .unwrap_or_default();
+                        let current_processes = match tokio::task::spawn_blocking(snapshot_processes).await {
+                            Ok(Ok(processes)) => processes,
+                            error => {
+                                tracing::warn!(?error, "Cannot scan running processes");
+                                continue;
+                            }
+                        };
 
                         // 1. Detect newly matching blacklisted processes
                         for (proc_name, pid) in &current_processes {
