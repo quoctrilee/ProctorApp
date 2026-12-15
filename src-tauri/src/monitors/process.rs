@@ -37,7 +37,6 @@ pub const DEFAULT_BLACKLIST: &[&str] = &[
     "sharex.exe",
     "discord.exe",
     "telegram.exe",
-    "zalo.exe",
     "cheatengine-x86_64.exe",
     "processhacker.exe",
 ];
