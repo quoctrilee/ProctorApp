@@ -35,7 +35,16 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "resources/*": "resources/"
+      "resources/*": "resources/",
+      "models/models/*.onnx": "resources/models/",
+      "models/models/*.json": "resources/models/",
+      "target/webcam-sdk/opencv/build/x64/vc16/bin/opencv_world4120.dll": "opencv_world4120.dll",
+      "target/webcam-sdk/crt/*.dll": "./",
+      "target/webcam-sdk/onnxruntime-win-x64-1.23.2/lib/*.dll": "resources/webcam/",
+      "target/webcam-sdk/opencv/build/LICENSE": "resources/licenses/OpenCV.txt",
+      "target/webcam-sdk/opencv/build/etc/licenses/*": "resources/licenses/opencv/",
+      "target/webcam-sdk/onnxruntime-win-x64-1.23.2/LICENSE": "resources/licenses/ONNXRuntime.txt",
+      "target/webcam-sdk/onnxruntime-win-x64-1.23.2/ThirdPartyNotices.txt": "resources/licenses/ONNXRuntime-notices.txt"
     },
     "windows": {
       "webviewInstallMode": {

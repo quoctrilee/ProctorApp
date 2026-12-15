@@ -9,6 +9,7 @@
     "core:event:default",
     "allow-app-get-info",
     "allow-session-get-snapshot",
+    "allow-webcam-view",
     "allow-session-finish",
     "allow-emergency-exit",
     "allow-session-reload-exam",

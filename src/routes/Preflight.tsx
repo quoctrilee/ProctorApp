@@ -18,6 +18,7 @@ interface PreflightReport {
 const checkLabels: Record<string, string> = {
   server_reachable: "Kết nối máy chủ",
   webview2_runtime: "Microsoft Edge WebView2",
+  webcam_permission: "Quyền truy cập webcam",
   os_version: vi.preflight.checks.os_supported,
   single_monitor: vi.preflight.checks.single_display,
   not_vm: vi.preflight.checks.vm,
@@ -42,6 +43,10 @@ function Preflight() {
       setReport(result);
     } catch (err) {
       const errStr = String(err);
+      if (errStr.includes("WEBCAM_CONSENT_REQUIRED")) {
+        navigate("/consent", { replace: true });
+        return;
+      }
       // Parse error để hiển thị tiếng Việt
       if (errStr.includes("INVALID_STATE")) {
         setError("Lỗi trạng thái phiên. Vui lòng thử lại hoặc tạo phiên mới.");
@@ -56,6 +61,9 @@ function Preflight() {
   };
 
   useEffect(() => {
+    const revoked = listen("webcam-access-revoked", () => {
+      navigate("/consent", { replace: true, state: { accessRequired: true } });
+    });
     const subscription = listen<string>("preflight-process-blocked", ({ payload }) => {
       setReport((current) => current && ({
         all_passed: false,
@@ -65,7 +73,10 @@ function Preflight() {
       }));
     });
     void runChecks();
-    return () => { void subscription.then((unlisten) => unlisten()); };
+    return () => {
+      void revoked.then((unlisten) => unlisten());
+      void subscription.then((unlisten) => unlisten());
+    };
   }, []);
 
   const handleCancel = async () => {

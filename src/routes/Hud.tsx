@@ -21,6 +21,16 @@ interface RawSyncStatus {
 
 type FinishStep = "idle" | "confirm1" | "confirm2" | "submitting";
 
+type WebcamView = { visible: boolean; hint: string | null };
+const webcamHints: Record<string, string> = {
+  camera: "Mất tín hiệu webcam",
+  inference: "Lỗi phân tích webcam",
+  runtime: "Không mở được bộ nhận dạng",
+  no_face: "Vui lòng đưa khuôn mặt vào khung hình",
+  multiple_faces: "Có nhiều khuôn mặt trong khung hình",
+  phone: "Có vật thể giống điện thoại",
+};
+
 function formatClock(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(totalSec / 3600);
@@ -47,9 +57,30 @@ function Hud() {
   const [exitCode, setExitCode] = useState("");
   const [exitError, setExitError] = useState("");
   const [clockText, setClockText] = useState("");
+  const [preview, setPreview] = useState<WebcamView | null>(null);
+
+  const updatePreview = (visible: boolean | null) => {
+    void invoke<WebcamView | null>("webcam_view", { visible }).then(setPreview).catch(() => {
+      addNotice({ id: "webcam-view", level: "warning", text: "Không thể cập nhật ô webcam." });
+    });
+  };
+
+  // Hints stay local to the HUD even when the camera panel is hidden.
+  const hasWebcam = preview !== null;
+  useEffect(() => {
+    if (!hasWebcam) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void invoke<WebcamView | null>("webcam_view", { visible: null }).then((view) => {
+        if (active) setPreview(view);
+      }).catch(() => {});
+    }, 750);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [hasWebcam]);
 
   // Hydrate session snapshot + sync status in this child webview on mount
   useEffect(() => {
+    updatePreview(null);
     invoke<RawSnapshot | null>("session_get_snapshot")
       .then((snap) => {
         if (snap) {
@@ -160,6 +191,11 @@ function Hud() {
 
       {/* Center: notices */}
       <div className="flex items-center gap-2 flex-1 justify-center px-3 min-w-0">
+        {preview?.hint && (
+          <span className="truncate text-amber-300" title={webcamHints[preview.hint]}>
+            {webcamHints[preview.hint]}
+          </span>
+        )}
         {notices.slice(-2).map((n) => (
           <div
             key={n.id}
@@ -251,6 +287,21 @@ function Hud() {
           </div>
         ) : (
           <>
+            {preview !== null && (
+              <button
+                type="button"
+                onClick={() => updatePreview(!preview.visible)}
+                aria-pressed={preview.visible}
+                title="Ẩn hoặc hiện hình ảnh. Webcam vẫn tiếp tục phân tích."
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-gray-700 hover:bg-gray-600 whitespace-nowrap"
+              >
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <rect x="2" y="6" width="14" height="12" rx="3" />
+                  <path d="M16 10l6-3v10l-6-3" />
+                </svg>
+                {preview.visible ? "Ẩn xem trước" : "Hiện xem trước"}
+              </button>
+            )}
             <button
               onClick={handleReload}
               title={vi.hud.reload}

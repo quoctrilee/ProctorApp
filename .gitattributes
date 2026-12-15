@@ -1,0 +1,3 @@
+# The model manifest hashes the original CRLF bytes.
+src-tauri/models/models/objects.labels.json text eol=crlf
+src-tauri/models/models/*.onnx binary

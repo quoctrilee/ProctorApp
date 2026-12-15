@@ -1,23 +1,55 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAppStore } from "@/store";
 import vi from "@/i18n/vi";
 
 function Consent() {
   const navigate = useNavigate();
   const resetSession = useAppStore((s) => s.resetSession);
-  const [leaving, setLeaving] = useState(false);
+  const [action, setAction] = useState<"accept" | "decline" | null>(null);
+  const location = useLocation();
+  const [accessRequired, setAccessRequired] = useState(location.state?.accessRequired === true);
   const [error, setError] = useState("");
   const session = useAppStore((s) => s.session);
 
-  const handleAccept = () => {
-    // Consent accepted — navigate to preflight
-    navigate("/preflight");
+  const [webcam, setWebcam] = useState<boolean | null>(null);
+  useEffect(() => {
+    void invoke<boolean>("webcam_policy").then(setWebcam).catch(() => {
+      setError("Không đọc được yêu cầu webcam của phiên.");
+    });
+  }, []);
+
+  const handleAccept = async () => {
+    if (action || !session || webcam === null) return;
+    setAction("accept");
+    setAccessRequired(false);
+    setError("");
+    try {
+      await invoke("webcam_accept", { sessionId: session.sessionId, enabled: webcam });
+      navigate("/preflight");
+    } catch (err) {
+      if (String(err).includes("WEBCAM_ACCESS_REQUIRED")) {
+        setAccessRequired(true);
+      } else {
+        setWebcam(await invoke<boolean>("webcam_policy").catch(() => null));
+        setError("Vui lòng kiểm tra lại yêu cầu webcam trước khi tiếp tục.");
+      }
+      setAction(null);
+    }
+  };
+
+  const openCameraSettings = async () => {
+    if (!session) return;
+    try {
+      await invoke("webcam_open_settings", { sessionId: session.sessionId });
+    } catch {
+      setError("Hãy mở Cài đặt Windows, tìm Quyền riêng tư của camera và bật quyền truy cập.");
+    }
   };
 
   const handleDecline = async () => {
-    setLeaving(true);
+    setAction("decline");
     setError("");
     try {
       await invoke("session_cancel");
@@ -25,23 +57,23 @@ function Consent() {
       navigate("/");
     } catch {
       setError("Không thể rời phiên thi. Vui lòng thử lại.");
-      setLeaving(false);
+      setAction(null);
     }
   };
 
   return (
-    <div className="flex-1 flex items-center justify-center p-8">
-      <div className="w-full max-w-lg space-y-6">
+    <div className="flex-1 flex items-center justify-center p-4">
+      <div className="w-full max-w-2xl space-y-3">
         <h1 className="text-2xl font-bold text-center">{vi.consent.title}</h1>
 
         {session && (
-          <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 px-3 py-2 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
             <p className="font-medium">{vi.consent.examInfo}: {session.examTitle}</p>
             <p className="text-sm text-gray-600 dark:text-gray-400">{session.studentName}</p>
           </div>
         )}
 
-        <div className="space-y-3">
+        <div className="space-y-1">
           <p className="font-medium">{vi.consent.whatWeCollect}:</p>
           <ul className="list-disc list-inside space-y-1 text-sm text-gray-700 dark:text-gray-300">
             {vi.consent.items.map((item, i) => (
@@ -50,7 +82,23 @@ function Consent() {
           </ul>
         </div>
 
-        <p className="text-sm text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 p-3 rounded">
+        {webcam !== null && (
+          <section className="rounded-lg border border-blue-200 px-3 py-2 text-sm dark:border-blue-800">
+            {webcam && <h2 className="mb-1 font-semibold">Webcam trong phiên thi</h2>}
+            <p>{webcam ? vi.consent.webcamOn : vi.consent.webcamOff}</p>
+            {accessRequired && (
+              <div role="alert" className="mt-2 text-red-700 dark:text-red-300">
+                <p>{vi.consent.webcamDenied}</p>
+                <button onClick={openCameraSettings} disabled={action !== null}
+                  className="font-medium text-blue-700 underline dark:text-blue-300">
+                  {vi.consent.webcamSettings}
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
+        <p className="text-sm text-amber-800 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 p-2 rounded">
           {vi.consent.limitations}
         </p>
 
@@ -58,17 +106,19 @@ function Consent() {
         <div className="flex gap-3">
           <button
             onClick={handleDecline}
-            disabled={leaving}
-            className="flex-1 py-2 px-4 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800"
+            disabled={action !== null}
+            className="min-w-32 py-2 px-4 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800"
           >
             Quay lại
           </button>
           <button
             onClick={handleAccept}
-            disabled={leaving || !session}
-            className="flex-1 py-2 px-4 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium"
+            disabled={action !== null || !session || webcam === null}
+            className="flex-1 py-2 px-4 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium disabled:opacity-60"
           >
-            {vi.consent.agree} — {vi.consent.continue}
+            {webcam
+              ? (action === "accept" ? vi.consent.webcamPending : vi.consent.webcamAgree)
+              : vi.consent.agree}
           </button>
         </div>
       </div>

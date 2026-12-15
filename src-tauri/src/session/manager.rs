@@ -8,6 +8,7 @@ use tauri::Emitter;
 use ts_rs::TS;
 
 use crate::config::AppConfig;
+use crate::monitors::webcam::Feed;
 use crate::error::{AppError, AppResult};
 use crate::events::pipeline::{EventPipeline, now_ms};
 use crate::store::db;
@@ -34,9 +35,18 @@ pub struct SessionInfo {
     pub heartbeat_interval_ms: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WebcamConsent {
+    Pending,
+    Requesting(uuid::Uuid),
+    Granted,
+}
+
 /// Active session context (held in memory while session is live)
 #[allow(dead_code)]
 struct ActiveSession {
+    webcam_consent: WebcamConsent,
+    webcam: Option<Arc<Feed>>,
     pub session_id: String,
     pub token: String,
     pub exam_url: String,
@@ -48,6 +58,28 @@ struct ActiveSession {
     pub notify_sync: Arc<Notify>,
     pub monitors: Option<crate::monitors::ActiveMonitors>,
     pub monitor_cancel: Option<tokio_util::sync::CancellationToken>,
+}
+
+impl ActiveSession {
+    /// Access can be revoked while waiting for the teacher. Only Consent may prompt.
+    async fn verify_webcam_access(
+        &mut self,
+        check: impl std::future::Future<Output = AppResult<()>>,
+    ) -> AppResult<()> {
+        if !self.policy.webcam_enabled {
+            return Ok(());
+        }
+        if self.webcam_consent == WebcamConsent::Granted && check.await.is_ok() {
+            return Ok(());
+        }
+        if self.state == SessionState::Ready {
+            let conn = self.db_conn.lock().await;
+            session_repo::update_session_state(&conn, &self.session_id, SessionState::Joined)?;
+            self.state = SessionState::Joined;
+        }
+        self.webcam_consent = WebcamConsent::Pending;
+        Err(AppError::Validation("WEBCAM_CONSENT_REQUIRED".into()))
+    }
 }
 
 /// Extracted context handed from `begin_finish` to `complete_finish` after windows close
@@ -342,6 +374,8 @@ impl SessionManager {
         let mut sync = SyncService::new();
         sync.start(http, session_id.clone(), db_conn.clone(), notify_sync.clone(), app_handle, heartbeat_interval_ms);
         *active = Some(ActiveSession {
+            webcam_consent: WebcamConsent::Pending,
+            webcam: None,
             session_id,
             token,
             exam_url: info.exam_url.clone(),
@@ -376,7 +410,45 @@ impl SessionManager {
             .map(|session| session.state)
     }
 
-    pub async fn update_waiting_policy(&self, id: &str, policy: &serde_json::Value) -> AppResult<()> {
+    pub async fn webcam_feed(&self) -> Option<Arc<Feed>> {
+        self.active.lock().await.as_ref()?.webcam.clone()
+    }
+
+    pub async fn accept_webcam_policy(
+        &self,
+        id: &str,
+        enabled: bool,
+        permission: impl std::future::Future<Output = AppResult<()>>,
+    ) -> AppResult<()> {
+        let mut active = self.active.lock().await;
+        let session = active.as_mut().filter(|s| s.session_id == id && s.state == SessionState::Joined)
+            .ok_or_else(|| AppError::InvalidState("Phiên không còn ở phòng chờ".into()))?;
+        if enabled != session.policy.webcam_enabled {
+            return Err(AppError::Validation("Yêu cầu webcam đã thay đổi. Vui lòng đọc lại thông báo.".into()));
+        }
+        if !enabled {
+            return Ok(());
+        }
+        // Keep heartbeat and cancellation responsive while Windows asks for access.
+        let request = WebcamConsent::Requesting(uuid::Uuid::now_v7());
+        session.webcam_consent = request;
+        drop(active);
+        let result = permission.await;
+        let mut active = self.active.lock().await;
+        let session = active.as_mut().filter(|s| {
+            s.session_id == id && s.state == SessionState::Joined
+                && s.policy.webcam_enabled && s.webcam_consent == request
+        }).ok_or_else(|| AppError::InvalidState("Yêu cầu webcam đã hết hiệu lực".into()))?;
+        session.webcam_consent = if result.is_ok() {
+            WebcamConsent::Granted
+        } else {
+            WebcamConsent::Pending
+        };
+        result
+    }
+
+    /// Return the new webcam requirement if consent must be renewed.
+    pub async fn update_waiting_policy(&self, id: &str, policy: &serde_json::Value) -> AppResult<Option<bool>> {
         let mut active = self.active.lock().await;
         if let Some(session) = active.as_mut().filter(|session| session.session_id == id &&
             matches!(session.state, SessionState::Joined | SessionState::Ready)) {
@@ -384,14 +456,22 @@ impl SessionManager {
             let conn = session.db_conn.lock().await;
             conn.execute("UPDATE session SET policy_json = ?1 WHERE id = ?2",
                 rusqlite::params![policy.to_string(), id])?;
+            let changed = session.policy.webcam_enabled != parsed.webcam_enabled;
+            if changed {
+                session_repo::update_session_state(&conn, id, SessionState::Joined)?;
+                session.state = SessionState::Joined;
+                session.webcam_consent = WebcamConsent::Pending;
+            }
             session.policy = parsed;
+            return Ok(changed.then_some(session.policy.webcam_enabled));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Run checks for the current session and persist the result of each recheck.
     pub async fn run_preflight(
         &self,
+        camera_access: impl std::future::Future<Output = AppResult<()>>,
         on_progress: impl Fn(&str, bool, Option<&str>) + Send + 'static,
     ) -> AppResult<PreflightReport> {
         let mut active = self.active.lock().await;
@@ -399,6 +479,7 @@ impl SessionManager {
         if !matches!(sess.state, SessionState::Joined | SessionState::Ready) {
             return Err(AppError::InvalidState("Phiên đã rời phòng chờ".into()));
         }
+        sess.verify_webcam_access(camera_access).await?;
         {
             let conn = sess.db_conn.lock().await;
             session_repo::update_session_state(&conn, &sess.session_id, SessionState::Joined)?;
@@ -418,10 +499,18 @@ impl SessionManager {
             Some((body["server_time_ms"].as_u64()?, before + after.saturating_sub(before) / 2))
         }.await;
         let policy = sess.policy.clone();
-        let report = tokio::task::spawn_blocking(move || {
+        let mut report = tokio::task::spawn_blocking(move || {
             super::preflight::run_preflight(&policy, server_time, on_progress)
         }).await.map_err(|error| AppError::Internal(error.to_string()))?;
 
+        if sess.policy.webcam_enabled {
+            // The non-interactive permission check passed. No device is opened here.
+            report.checks.push(super::preflight::CheckResult {
+                id: "webcam_permission".into(),
+                passed: true,
+                message: Some("Webcam sẽ mở khi bắt đầu thi.".into()),
+            });
+        }
         if report.all_passed {
             let conn = sess.db_conn.lock().await;
             session_repo::update_session_state(&conn, &sess.session_id, SessionState::Ready)?;
@@ -437,13 +526,15 @@ impl SessionManager {
     pub async fn start<T>(
         &self,
         session_id: &str,
-        open_window: impl FnOnce(&str, &Policy, crate::monitors::EventSender) -> AppResult<T> + Send,
+        camera_access: impl std::future::Future<Output = AppResult<()>>,
+        open_window: impl FnOnce(&str, &Policy, crate::monitors::EventSender, Option<Arc<Feed>>) -> AppResult<T> + Send,
     ) -> AppResult<(T, Option<tokio::time::Instant>, tokio_util::sync::CancellationToken)> {
         let mut active = self.active.lock().await;
         let sess = active.as_mut().ok_or(AppError::InvalidState("No active session".into()))?;
         if sess.session_id != session_id || sess.state != SessionState::Ready {
             return Err(AppError::InvalidState("Phiên chưa sẵn sàng".into()));
         }
+        sess.verify_webcam_access(camera_access).await?;
         let deadline = {
             let conn = sess.db_conn.lock().await;
             let row = session_repo::get_session_by_id(&conn, &sess.session_id)?
@@ -464,7 +555,8 @@ impl SessionManager {
             sess.state = SessionState::Joined;
             return Err(AppError::PreflightFailed(message));
         }
-        let window = open_window(&sess.exam_url, &sess.policy, sess.pipeline.raw_sender())?;
+        let webcam = sess.policy.webcam_enabled.then(|| Arc::new(Feed::new()));
+        let window = open_window(&sess.exam_url, &sess.policy, sess.pipeline.raw_sender(), webcam.clone())?;
         {
             let conn = sess.db_conn.lock().await;
             session_repo::update_session_started(&conn, &sess.session_id, now_ms() as i64)?;
@@ -473,12 +565,14 @@ impl SessionManager {
 
         // 3. Start OS Monitors
         let cancel = tokio_util::sync::CancellationToken::new();
-        let monitor_ctx = crate::monitors::MonitorCtx::new(
+        let mut monitor_ctx = crate::monitors::MonitorCtx::new(
             sess.pipeline.raw_sender(),
             cancel.clone(),
             AppConfig::is_dev_mode(),
             Arc::new(sess.policy.clone()),
         );
+        monitor_ctx.webcam = webcam.clone();
+        sess.webcam = webcam;
         let monitors = crate::monitors::start_all_monitors(monitor_ctx);
         sess.monitors = Some(monitors);
         sess.monitor_cancel = Some(cancel.clone());
@@ -537,6 +631,8 @@ impl SessionManager {
         if let Some(mut monitors) = sess.monitors.take() {
             monitors.stop_all();
         }
+        // Webcam results stay in the current exam's memory only.
+        sess.webcam = None;
 
         // Emit SESSION_ENDED event
         sess.pipeline.send(crate::events::model::RawEvent::new(
@@ -933,6 +1029,82 @@ mod tests {
     use super::*;
     use crate::events::model::EventSummary;
 
+    async fn waiting_session() -> SessionManager {
+        let mgr = SessionManager::new(AppConfig::default(), std::path::PathBuf::new());
+        let db = db::open_db(std::path::Path::new(":memory:")).unwrap();
+        let notify_sync = Arc::new(Notify::new());
+        let pipeline = EventPipeline::start(
+            "waiting".into(), "seed".into(), 0, String::new(),
+            Arc::new(|_| Ok(())), Arc::new(|_| {}), notify_sync.clone(),
+        );
+        *mgr.active.lock().await = Some(ActiveSession {
+            session_id: "waiting".into(), token: String::new(), exam_url: String::new(),
+            policy: Policy::default(), state: SessionState::Joined,
+            webcam_consent: WebcamConsent::Pending, webcam: None, monitors: None, monitor_cancel: None,
+            pipeline, sync: SyncService::new(), db_conn: Arc::new(Mutex::new(db)), notify_sync,
+        });
+        mgr
+    }
+
+    #[tokio::test]
+    async fn webcam_policy_change_invalidates_ready_and_requires_fresh_consent() {
+        let mgr = waiting_session().await;
+        let on = serde_json::json!({"webcam": {"enabled": true}});
+        let off = serde_json::json!({"webcam": {"enabled": false}});
+        assert_eq!(mgr.update_waiting_policy("waiting", &off).await.unwrap(), Some(false));
+        mgr.accept_webcam_policy("waiting", false, async { panic!("No camera permission for a disabled session") }).await.unwrap();
+        mgr.active.lock().await.as_mut().unwrap().state = SessionState::Ready;
+        assert_eq!(mgr.update_waiting_policy("waiting", &on).await.unwrap(), Some(true));
+        assert_eq!(mgr.get_state().await, Some(SessionState::Joined));
+        assert!(mgr.accept_webcam_policy("waiting", false, async { panic!() }).await.is_err());
+        assert!(mgr.accept_webcam_policy("wrong-session", true, async { panic!() }).await.is_err());
+        assert!(matches!(mgr.run_preflight(async { panic!() }, |_,_,_| {}).await, Err(AppError::Validation(_))));
+        mgr.accept_webcam_policy("waiting", true, async { Ok(()) }).await.unwrap();
+        assert_eq!(mgr.update_waiting_policy("waiting", &on).await.unwrap(), None);
+        assert!(mgr.active.lock().await.as_ref().unwrap().webcam_consent == WebcamConsent::Granted);
+        assert_eq!(mgr.update_waiting_policy("waiting", &off).await.unwrap(), Some(false));
+        assert!(mgr.active.lock().await.as_ref().unwrap().webcam_consent == WebcamConsent::Pending);
+        assert!(mgr.webcam_feed().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn webcam_denial_blocks_preflight_then_retry_grants_only_consent() {
+        let mgr = waiting_session().await;
+        let denied = async { Err(AppError::Validation("WEBCAM_ACCESS_REQUIRED".into())) };
+        assert!(mgr.accept_webcam_policy("waiting", true, denied).await.is_err());
+        assert!(matches!(mgr.run_preflight(async { panic!() }, |_,_,_| {}).await, Err(AppError::Validation(_))));
+        mgr.accept_webcam_policy("waiting", true, async { Ok(()) }).await.unwrap();
+        assert!(mgr.active.lock().await.as_ref().unwrap().webcam_consent == WebcamConsent::Granted);
+        assert_eq!(mgr.get_state().await, Some(SessionState::Joined));
+        assert!(mgr.webcam_feed().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn webcam_discards_permission_if_policy_changed_during_prompt() {
+        let mgr = waiting_session().await;
+        let result = mgr.accept_webcam_policy("waiting", true, async {
+            assert!(mgr.webcam_feed().await.is_none());
+            mgr.update_waiting_policy("waiting", &serde_json::json!({"webcam_enabled":false})).await?;
+            mgr.update_waiting_policy("waiting", &serde_json::json!({})).await?;
+            Ok(())
+        }).await;
+        assert!(result.is_err());
+        assert!(matches!(mgr.run_preflight(async { panic!() }, |_,_,_| {}).await, Err(AppError::Validation(_))));
+    }
+
+    #[tokio::test]
+    async fn webcam_permission_revoked_while_ready_returns_to_consent_before_opening_exam() {
+        let mgr = waiting_session().await;
+        mgr.accept_webcam_policy("waiting", true, async { Ok(()) }).await.unwrap();
+        mgr.active.lock().await.as_mut().unwrap().state = SessionState::Ready;
+        let revoked = async { Err(AppError::Validation("WEBCAM_ACCESS_REQUIRED".into())) };
+        let result = mgr.start::<()>("waiting", revoked, |_, _, _, _| panic!("exam opened")).await;
+        assert!(matches!(result, Err(AppError::Validation(_))));
+        assert_eq!(mgr.get_state().await, Some(SessionState::Joined));
+        assert!(mgr.webcam_feed().await.is_none());
+        assert!(mgr.active.lock().await.as_ref().unwrap().webcam_consent == WebcamConsent::Pending);
+    }
+
     #[tokio::test]
     async fn test_begin_finish_clears_active_session_and_marks_db() {
         let tmp_dir = std::env::temp_dir().join(format!("proctor_mgr_test_{}", uuid::Uuid::now_v7()));
@@ -984,6 +1156,8 @@ mod tests {
         {
             let mut active = mgr.active.lock().await;
             *active = Some(ActiveSession {
+                webcam_consent: WebcamConsent::Granted,
+                webcam: Some(Arc::new(Feed::new())),
                 session_id: "sess-1".into(),
                 token: "tok".into(),
                 exam_url: "http://127.0.0.1:8787/demo-exam".into(),
@@ -1012,6 +1186,9 @@ mod tests {
         let row = session_repo::get_session_by_id(&conn_guard, "sess-1").unwrap().unwrap();
         assert_eq!(row.state, "FINISHING");
         assert_eq!(row.finish_reason.as_deref(), Some("student_finish"));
+        let events = crate::store::outbox::fetch_pending(&conn_guard, "sess-1", 10).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, crate::events::catalog::SESSION_ENDED);
         drop(conn_guard);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

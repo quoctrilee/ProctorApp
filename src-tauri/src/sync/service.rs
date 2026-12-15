@@ -92,7 +92,10 @@ impl SyncService {
                             return Ok(());
                         }
                         if let Some(policy) = reply.policy {
-                            state.session_manager.update_waiting_policy(&session_id, &policy).await?;
+                            if let Some(enabled) = state.session_manager.update_waiting_policy(&session_id, &policy).await? {
+                                let _ = app.emit_to("main", "webcam-policy-changed", enabled);
+                                return Ok(());
+                            }
                         }
                         if reply.start && local_state == crate::session::state::SessionState::Ready {
                             if let Err(error) = crate::commands::session::perform_start(&app, &session_id).await {

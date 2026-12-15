@@ -5,8 +5,8 @@ import App from "./App";
 import { initStore } from "./store";
 import "./index.css";
 
-// Initialize store (load app info + wire Tauri event listeners)
-initStore().catch(console.error);
+// The isolated camera view only has access to its frame command.
+if (window.location.hash !== "#/webcam-preview") initStore().catch(console.error);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

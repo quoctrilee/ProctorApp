@@ -34,10 +34,10 @@ pub async fn session_cancel(state: State<'_, AppState>) -> Result<(), String> {
 
 /// Run preflight checks
 #[tauri::command]
-pub async fn preflight_run(state: State<'_, AppState>) -> Result<PreflightReport, String> {
+pub async fn preflight_run(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<PreflightReport, String> {
     state
         .session_manager
-        .run_preflight(|_id, _ok, _msg| {})
+        .run_preflight(super::webcam::camera_access(&app, false), |_id, _ok, _msg| {})
         .await
         .map_err(map_err)
 }
@@ -46,9 +46,10 @@ pub async fn preflight_run(state: State<'_, AppState>) -> Result<PreflightReport
 pub async fn perform_start(app_handle: &tauri::AppHandle, session_id: &str) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
     let mut lockdown = state.lockdown_manager.lock().await;
-    let start = state.session_manager.start(session_id, |exam_url, policy, events| {
+    let access = super::webcam::camera_access(app_handle, false);
+    let start = state.session_manager.start(session_id, access, |exam_url, policy, events, webcam| {
         let handle = crate::webview::exam_window::create_exam_window(
-            app_handle, exam_url, policy, state.dev_mode, events.clone(),
+            app_handle, exam_url, policy, state.dev_mode, events.clone(), webcam,
         )?;
         #[cfg(windows)]
         {
@@ -62,6 +63,10 @@ pub async fn perform_start(app_handle: &tauri::AppHandle, session_id: &str) -> R
     }).await;
     let (window, deadline, cancelled) = match start {
         Ok(started) => started,
+        Err(crate::error::AppError::Validation(message)) if message == "WEBCAM_CONSENT_REQUIRED" => {
+            let _ = app_handle.emit_to("main", "webcam-access-revoked", ());
+            return Err(message);
+        }
         Err(crate::error::AppError::PreflightFailed(message)) => {
             let _ = app_handle.emit_to("main", "preflight-process-blocked", &message);
             return Err(map_err(crate::error::AppError::PreflightFailed(message)));

@@ -6,6 +6,7 @@ pub mod display;
 pub mod focus;
 pub mod power_session;
 pub mod process;
+pub mod webcam;
 
 use std::sync::Arc;
 use crate::events::model::{EventSource, RawEvent, Severity};
@@ -18,6 +19,7 @@ pub type EventSender = tokio::sync::mpsc::Sender<RawEvent>;
 /// Context provided to each monitor at startup
 #[derive(Clone)]
 pub struct MonitorCtx {
+    pub webcam: Option<Arc<webcam::Feed>>,
     pub bus: EventSender,
     pub shutdown: tokio_util::sync::CancellationToken,
     pub dev_mode: bool,
@@ -32,6 +34,7 @@ impl MonitorCtx {
         policy: Arc<Policy>,
     ) -> Self {
         Self {
+            webcam: None,
             bus,
             shutdown,
             dev_mode,
@@ -115,6 +118,9 @@ pub fn start_all_monitors(ctx: MonitorCtx) -> ActiveMonitors {
 
     if ctx.policy.block_processes {
         monitor_list.push(Box::new(process::ProcessMonitor::new()));
+    }
+    if let Some(feed) = &ctx.webcam {
+        monitor_list.push(Box::new(webcam::WebcamMonitor::new(feed.clone())));
     }
 
     let mut started: Vec<Box<dyn Monitor>> = Vec::new();

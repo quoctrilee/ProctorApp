@@ -1,4 +1,6 @@
-import { Routes, Route, useLocation } from "react-router-dom";
+import { useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { useAppStore } from "./store";
 import Join from "./routes/Join";
 import Consent from "./routes/Consent";
@@ -7,12 +9,21 @@ import Running from "./routes/Running";
 import Summary from "./routes/Summary";
 import Recovery from "./routes/Recovery";
 import Hud from "./routes/Hud";
+import WebcamPreview from "./routes/WebcamPreview";
 
 function App() {
   const location = useLocation();
   const notices = useAppStore((state) => state.notices);
   const removeNotice = useAppStore((state) => state.removeNotice);
   const inWaitingRoom = ["/consent", "/preflight"].includes(location.pathname);
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!inWaitingRoom) return;
+    const subscription = listen("webcam-policy-changed", () => {
+      navigate("/consent", { replace: true });
+    });
+    return () => { void subscription.then((unlisten) => unlisten()); };
+  }, [inWaitingRoom, navigate]);
   return (
     <>
     {inWaitingRoom && notices.length > 0 && (
@@ -27,12 +38,13 @@ function App() {
     )}
     <Routes>
       <Route path="/" element={<Join />} />
-      <Route path="/consent" element={<Consent />} />
+      <Route path="/consent" element={<Consent key={location.key} />} />
       <Route path="/preflight" element={<Preflight />} />
       <Route path="/running" element={<Running />} />
       <Route path="/summary" element={<Summary />} />
       <Route path="/recovery" element={<Recovery />} />
       <Route path="/hud" element={<Hud />} />
+      <Route path="/webcam-preview" element={<WebcamPreview />} />
     </Routes>
     </>
   );

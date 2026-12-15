@@ -2,7 +2,8 @@
 // Architecture (SPEC §2 & §11.1 — unified multiwebview container):
 //   - "exam" Window : single unified fullscreen window
 //       ├─ child webview "hud"  : 40 logical px bar at (0, 0), has IPC capability
-//       └─ child webview "exam" : fills remaining area (0, 40), NO IPC capability (isolated)
+//       ├─ child webview "exam" : isolated remote content below the HUD
+//       └─ optional local "webcam-preview" column to the right of "exam"
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -14,6 +15,7 @@ use tauri::{
 };
 
 use crate::error::AppResult;
+use crate::monitors::webcam::Feed;
 use crate::session::policy::Policy;
 use super::bridge::{BridgeConfig, WebviewBridge};
 use super::origin::OriginMatcher;
@@ -44,11 +46,19 @@ fn window_logical_size(window: &Window) -> (f64, f64) {
     (1920.0, 1080.0)
 }
 
-/// Reposition/resize both child webviews (`hud` and `exam`) to fit the parent window's logical size.
-fn update_child_bounds(app: &AppHandle, logical_w: f64, logical_h: f64) {
+fn preview_width(w: f64, h: f64, visible: bool) -> f64 {
+    if !visible { return 0.0; }
+    // Leave room above the 4:3 image for its two model readouts and margins.
+    let image = (w * 0.25).min(448.0).min((h - HUD_HEIGHT - 120.0) * 4.0 / 3.0);
+    if image < 4.0 { return 0.0; }
+    ((image / 4.0).floor() * 4.0 + 24.0).min(w * 0.5)
+}
+
+fn update_child_bounds(app: &AppHandle, logical_w: f64, logical_h: f64, visible: bool) {
     let w = logical_w.max(1.0);
     let hud_h = HUD_HEIGHT.min(logical_h.max(1.0));
     let exam_h = (logical_h - hud_h).max(0.0);
+    let side = preview_width(w, logical_h, visible);
 
     if let Some(hud) = app.get_webview("hud") {
         let _ = hud.set_bounds(Rect {
@@ -59,9 +69,31 @@ fn update_child_bounds(app: &AppHandle, logical_w: f64, logical_h: f64) {
     if let Some(exam) = app.get_webview("exam") {
         let _ = exam.set_bounds(Rect {
             position: Position::Logical(LogicalPosition::new(0.0, hud_h)),
-            size: Size::Logical(LogicalSize::new(w, exam_h)),
+            size: Size::Logical(LogicalSize::new(w - side, exam_h)),
         });
     }
+    if let Some(preview) = app.get_webview("webcam-preview") {
+        if side == 0.0 {
+            let _ = preview.hide();
+        } else {
+            let _ = preview.set_bounds(Rect {
+                position: Position::Logical(LogicalPosition::new(w - side, hud_h)),
+                size: Size::Logical(LogicalSize::new(side, exam_h)),
+            });
+            let _ = preview.show();
+        }
+    }
+}
+
+pub fn set_preview(app: &AppHandle, feed: &Feed, visible: bool) -> Result<(), String> {
+    let window = app.get_window("exam").ok_or("Phiên đã kết thúc")?;
+    feed.show(visible);
+    let (w,h) = window_logical_size(&window);
+    update_child_bounds(app, w, h, visible);
+    if let Some(view) = app.get_webview("exam") {
+        let _ = view.set_focus();
+    }
+    Ok(())
 }
 
 pub fn create_exam_window(
@@ -70,6 +102,7 @@ pub fn create_exam_window(
     policy: &Policy,
     dev_mode: bool,
     events: crate::monitors::EventSender,
+    webcam: Option<Arc<Feed>>,
 ) -> AppResult<ExamWindowHandle> {
     // ── 1. Build bridge + init script + origin matcher ───────────────────────
     let bridge = Arc::new(WebviewBridge::new());
@@ -149,6 +182,7 @@ pub fn create_exam_window(
     let (logical_w, logical_h) = window_logical_size(&window);
     let hud_h = HUD_HEIGHT.min(logical_h.max(1.0));
     let exam_h = (logical_h - hud_h).max(0.0);
+    let side = preview_width(logical_w, logical_h, webcam.is_some());
 
     // ── 4. Add child webview "hud" (top 40 logical px) ───────────────────────
     // Using WebviewUrl::App works uniformly in both `tauri dev` (devUrl) and release builds.
@@ -206,9 +240,18 @@ pub fn create_exam_window(
         .add_child(
             exam_builder,
             LogicalPosition::new(0.0, hud_h),
-            LogicalSize::new(logical_w, exam_h),
+            LogicalSize::new(logical_w - side, exam_h),
         )
         .map_err(|e| crate::error::AppError::Internal(format!("Failed to add exam webview: {}", e)))?;
+
+    if webcam.is_some() {
+        let preview = WebviewBuilder::new(
+            "webcam-preview", WebviewUrl::App("index.html#/webcam-preview".into()),
+        ).focused(false).devtools(dev_mode);
+        window.add_child(preview, LogicalPosition::new(logical_w - side, hud_h),
+            LogicalSize::new(side.max(1.0), exam_h))
+            .map_err(|e| crate::error::AppError::Internal(format!("Webcam preview: {e}")))?;
+    }
 
     for view in [&hud_webview, &exam_webview] {
         let drop_events = events.clone();
@@ -230,6 +273,7 @@ pub fn create_exam_window(
     // ── 6. Sync child bounds on resize/DPI change & handle CloseRequested ────
     let app_for_ev = app.clone();
     let win_for_ev = window.clone();
+    let preview = webcam.clone();
     let close_in_progress = Arc::new(AtomicBool::new(false));
     window.on_window_event(move |event| match event {
         WindowEvent::Resized(physical_size) => {
@@ -238,6 +282,7 @@ pub fn create_exam_window(
                 &app_for_ev,
                 physical_size.width as f64 / scale,
                 physical_size.height as f64 / scale,
+                preview.as_ref().is_some_and(|feed| feed.visible()),
             );
         }
         WindowEvent::ScaleFactorChanged {
@@ -250,6 +295,7 @@ pub fn create_exam_window(
                 &app_for_ev,
                 new_inner_size.width as f64 / scale,
                 new_inner_size.height as f64 / scale,
+                preview.as_ref().is_some_and(|feed| feed.visible()),
             );
         }
         WindowEvent::CloseRequested { api, .. } => {
@@ -285,7 +331,7 @@ pub fn create_exam_window(
     }
 
     let (final_w, final_h) = window_logical_size(&window);
-    update_child_bounds(app, final_w, final_h);
+    update_child_bounds(app, final_w, final_h, webcam.is_some());
     let _ = window.show();
     let _ = window.set_focus();
 
@@ -299,7 +345,8 @@ pub fn create_exam_window(
         dev_mode = dev_mode,
         logical_w = final_w,
         logical_h = final_h,
-        "Unified fullscreen exam window (hud + exam child webviews) created"
+        webcam = webcam.is_some(),
+        "Unified fullscreen exam window created"
     );
 
     Ok(ExamWindowHandle {
@@ -379,7 +426,7 @@ pub fn close_exam_windows(app: &AppHandle) {
     }
 
     // 2. Immediately strip TOPMOST, exit fullscreen, hide, and destroy the exam window
-    //    (which atomically destroys both "hud" and "exam" child webviews).
+    //    (which atomically destroys all child webviews).
     if let Some(win) = app.get_window("exam") {
         #[cfg(target_os = "windows")]
         remove_topmost(&win);
@@ -431,6 +478,19 @@ fn remove_topmost(window: &Window) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn webcam_column_leaves_room_for_the_exam() {
+        for (w,h,expected) in [(1280.,720.,320.),(1366.,768.,340.),(1536.,864.,384.),(1920.,1080.,448.)] {
+            assert_eq!(super::preview_width(w,h,true),expected+24.);
+            assert_eq!(super::preview_width(w,h,false),0.);
+            for scale in [1.,1.25,1.5] {
+                let col = super::preview_width(w/scale,h/scale,true);
+                assert!(col > 24. && col <= w/scale*0.5);
+                assert!((col-24.)*0.75+120. <= h/scale-super::HUD_HEIGHT);
+            }
+        }
+    }
+
     #[test]
     fn test_capabilities_exclude_exam_and_remote() {
         let cap_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");

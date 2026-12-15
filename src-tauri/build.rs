@@ -1,4 +1,7 @@
+mod webcam_build;
+
 fn main() {
+    webcam_build::prepare().expect("Cannot prepare the Windows x64 webcam dependencies");
     let manifest = tauri_build::AppManifest::new().commands(&[
         "app_get_info",
         "app_exit",
@@ -6,6 +9,11 @@ fn main() {
         "session_join",
         "session_cancel",
         "preflight_run",
+        "webcam_policy",
+        "webcam_accept",
+        "webcam_open_settings",
+        "webcam_view",
+        "webcam_next",
         "session_get_recovery",
         "session_resume",
         "session_discard",

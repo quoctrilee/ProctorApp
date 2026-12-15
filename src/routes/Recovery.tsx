@@ -57,7 +57,7 @@ function Recovery() {
         endsAt: session.ends_at_ms || null,
         startedAt: null,
       });
-      navigate("/preflight");
+      navigate(await invoke<boolean>("webcam_policy") ? "/consent" : "/preflight");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
