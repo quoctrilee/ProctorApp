@@ -1,6 +1,3 @@
-packages:
-  - 'tools/mock-server'
-
 allowBuilds:
   esbuild: true
   '@tauri-apps/cli': true

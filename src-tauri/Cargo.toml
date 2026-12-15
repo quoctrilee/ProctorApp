@@ -20,11 +20,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt", "time"] }
-futures-util = { version = "0.3", features = ["sink"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 rusqlite_migration = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tokio-tungstenite = { version = "0.21", features = ["rustls-tls-webpki-roots"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v7"] }
 thiserror = "1"
@@ -40,6 +38,7 @@ arc-swap = "1"
 dirs-next = "2"
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",
@@ -56,6 +55,7 @@ windows = { version = "0.58", features = [
   "Win32_System_RemoteDesktop",
   "Win32_System_Power",
   "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Usb",
   "Win32_UI_Shell",
   "Win32_UI_Accessibility"
 ] }
