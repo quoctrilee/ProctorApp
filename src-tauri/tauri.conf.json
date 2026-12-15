@@ -16,18 +16,13 @@
         "width": 960,
         "height": 640,
         "resizable": true,
+        "devtools": false,
         "center": true,
         "url": "index.html"
       }
     ],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
-    }
-  },
-  "bundle": {
-    "deeplink": {
-      "protocol": "proctor",
-      "schemes": ["proctor"]
     }
   },
   "bundle": {
@@ -47,7 +42,8 @@
         "type": "embedBootstrapper"
       },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "installer-hooks.nsh"
       }
     }
   }

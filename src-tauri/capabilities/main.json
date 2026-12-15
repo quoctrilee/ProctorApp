@@ -2,9 +2,23 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-capability",
   "description": "Capability for the main launcher window",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
-    "core:event:default"
+    "core:event:default",
+    "allow-app-get-info",
+    "allow-app-exit",
+    "allow-startup-exam-code",
+    "allow-session-join",
+    "allow-session-cancel",
+    "allow-preflight-run",
+    "allow-session-get-recovery",
+    "allow-session-resume",
+    "allow-session-discard",
+    "allow-sync-retry-now",
+    "allow-sync-get-status",
+    "allow-session-get-state"
   ]
 }
