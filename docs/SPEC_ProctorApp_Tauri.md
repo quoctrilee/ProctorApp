@@ -1,5 +1,9 @@
 # SPEC: Proctoring Companion App (Tauri 2, Windows)
 
+> Kiến trúc đang chạy được mô tả trong [Dashboard Tauri hiện tại](SPEC_ProctorApp_Backend.md#dashboard-tauri-hiện-tại).
+> Tauri kết nối backend ở cổng 5001 mặc định, chờ lệnh bắt đầu sau preflight
+> và nhận điều khiển qua heartbeat HTTP. Phần dưới lưu lại đặc tả Phase 1 cũ.
+
 > Phiên bản spec: 1.0 · Giai đoạn: **Phase 1 – Launcher + Exam WebView + OS Core + Local Store + Sync + Mock Server**
 > Đối tượng đọc: coding agent. Hãy đọc **toàn bộ** file trước khi viết code, sau đó làm theo mục **18. Milestones** theo đúng thứ tự.
 

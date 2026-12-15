@@ -1,5 +1,38 @@
 # Testing Log
 
+## Bản người dùng Windows
+
+- Từ thư mục gốc chạy `pnpm tauri build`. Bộ cài NSIS x64 nằm trong
+  `src-tauri/target/release/bundle/nsis/`.
+- Cấu hình `server_base_url` trong `src-tauri/resources/config.json` trước khi
+  đóng gói, hoặc đặt cấu hình từng máy trong `%APPDATA%\ProctorApp\config.json`.
+  Máy chủ qua mạng cần HTTPS. Cấu hình mặc định trỏ tới backend cục bộ tại
+  `http://127.0.0.1:5001`.
+- Sau khi cài, mở `proctor://join/<mã-phòng>` lúc ứng dụng đã đóng và lúc đang
+  mở màn nhập mã. Cả hai trường hợp cần điền đúng mã.
+- Trong một phiên thử, kiểm tra phím tắt sau ít nhất 15 giây, tải lại trang thi,
+  kết thúc từ HUD và từ dashboard. Thử ngắt kết nối rồi mở lại ứng dụng để
+  kiểm tra phục hồi phiên và gửi lại dữ liệu còn tồn.
+- Đóng cưỡng bức app trong phiên thử. Backend rà soát mỗi 30 giây và kết thúc
+  phiên đã làm bài sau 5 phút mất heartbeat. Khi app kết nối lại, dữ liệu đúng
+  chuỗi sự kiện vẫn gửi được. Phiên mới đến phòng chờ có thể tham gia lại.
+- Khi dùng dashboard ở cổng 5001, phiên từ máy chủ thử nghiệm cổng 8787 vẫn nằm
+  trong SQLite. Mở lại app cần thấy màn hình nhập mã bình thường.
+- Bản cài chạy chế độ người dùng. Khi phát triển, chỉ bật mô phỏng khóa thi
+  nếu chủ động đặt `PROCTOR_DEV=1` trên bản debug.
+
+## Kiểm tra luồng dashboard và Tauri
+
+1. Chạy MySQL, backend dashboard và frontend theo [hướng dẫn](../backend/README.md).
+2. Tạo phòng với tên môn học và URL bài thi, sau đó nhập mã phòng trong Tauri.
+3. Chạy preflight. Dashboard hiển thị thí sinh trực tuyến và sẵn sàng.
+4. Bắt đầu phòng hoặc phiên. Tauri nhận lệnh qua heartbeat, mở bài thi và gửi
+   nhật ký. Thử gửi thông báo hoặc cảnh báo từ dashboard.
+5. Kết thúc phòng trong dashboard. Xác minh Tauri đóng cửa sổ thi và phiên
+   xuất hiện trong lịch sử. Khởi động lại backend rồi kiểm tra nhật ký vẫn còn.
+
+## Kết quả kiểm thử Phase 1 cũ
+
 ## Tiêu chí hoàn thành (Definition of Done - mục 17.4)
 
 - [x] `cargo check` xanh, `cargo test` xanh (45/45 tests passed)

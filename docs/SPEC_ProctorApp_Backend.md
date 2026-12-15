@@ -1,5 +1,33 @@
 # SPEC: Proctoring Backend Server
 
+## Dashboard Tauri hiện tại
+
+- Dashboard React và ứng dụng Tauri gọi trực tiếp backend Express. Mặc định
+  backend nghe tại `127.0.0.1:5001`. Tauri có thể cấu hình địa chỉ qua
+  `PROCTOR_SERVER_URL` hoặc tham số `--server`. Dashboard dùng `VITE_API_URL`.
+- Backend lấy mã thi, tên môn học và URL từ `exam_rooms`. Giáo viên sở hữu phòng
+  và phiên của phòng đó. API giáo viên yêu cầu access token của dashboard.
+  Tauri dùng bearer token riêng của phiên.
+- Phiên và nhật ký lưu vào MySQL trong `tauri_sessions` và `tauri_events`.
+  Backend bổ sung cột `exam_url` nếu cơ sở dữ liệu phòng thi cũ chưa có cột này.
+- Tauri gọi `POST /api/v1/sessions/join` rồi gửi heartbeat xác thực mỗi 5 giây
+  qua `POST /api/v1/sessions/:id/heartbeat`. Heartbeat báo trạng thái thí sinh,
+  nhận lệnh bắt đầu/kết thúc, policy trước khi thi và thông báo chờ xác nhận.
+  Lệnh kết thúc còn hiệu lực khi thí sinh kết nối lại.
+- Tauri gửi nhật ký qua `POST /api/v1/sessions/:id/events` và hoàn tất qua
+  `POST /api/v1/sessions/:id/finish`. Backend kiểm tra thứ tự, nhận lại batch
+  trùng và đánh dấu tính hợp lệ của hash. Tauri giữ sự kiện chưa gửi trong SQLite.
+- Giáo viên quản lý phòng tại `/api/exam-rooms`, xem và điều khiển phiên tại
+  `/api/v1/teacher/sessions`. Bắt đầu phòng cho phép các thí sinh đã qua
+  preflight vào thi. Kết thúc phòng gửi yêu cầu kết thúc cho mọi phiên còn mở.
+- `GET /api/v1/health` kiểm tra backend. Quy trình chạy nằm trong
+  [backend/README.md](../backend/README.md).
+
+## Đặc tả Phase 1 ban đầu
+
+Phần còn lại lưu thiết kế Phase 1, gồm phương án PostgreSQL và WebSocket.
+Triển khai hiện tại dùng MySQL và heartbeat HTTP như mô tả ở trên.
+
 > Phiên bản spec: 1.0 · Giai đoạn: **Phase 1 – REST API + WebSocket + Session Management + Event Storage**
 > Đối tượng đọc: coding agent. Spec này tương ứng với `SPEC_ProctorApp_Tauri.md`
 
