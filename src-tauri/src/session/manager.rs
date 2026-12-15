@@ -61,6 +61,17 @@ pub struct PendingFinish {
     ended_at_ms: u64,
 }
 
+// The former bundled mock server used port 8787. Never send its credentials or
+// outbox to the configured dashboard, whose database contains different sessions.
+fn is_retired_mock_server(stored: &str, configured: &str) -> bool {
+    fn is_mock(endpoint: &str) -> bool {
+        matches!(endpoint.trim_end_matches('/'),
+            "http://127.0.0.1:8787" | "http://localhost:8787" | "http://[::1]:8787")
+    }
+
+    is_mock(stored) && !is_mock(configured)
+}
+
 /// The session manager. One per app instance.
 pub struct SessionManager {
     active: Mutex<Option<ActiveSession>>,
@@ -95,6 +106,22 @@ impl SessionManager {
         student_id: String,
         app_handle: tauri::AppHandle,
     ) -> AppResult<SessionInfo> {
+        self.join_internal(exam_code, student_name, student_id, app_handle, None).await
+    }
+
+    async fn join_internal(
+        &self,
+        exam_code: String,
+        student_name: String,
+        student_id: String,
+        app_handle: tauri::AppHandle,
+        recovery_id: Option<&str>,
+    ) -> AppResult<SessionInfo> {
+        let mut active = self.active.lock().await;
+        if active.is_some() {
+            return Err(AppError::InvalidState("A session is already active".into()));
+        }
+        self.config.validate_server_url()?;
         use sha2::{Digest, Sha256};
         let machine_source = format!(
             "{}:{}",
@@ -107,6 +134,7 @@ impl SessionManager {
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| AppError::Network(e.to_string()))?;
 
@@ -120,7 +148,7 @@ impl SessionManager {
                 "os": std::env::consts::OS,
                 "os_build": std::env::var("OS").unwrap_or_default(),
                 "app_version": env!("CARGO_PKG_VERSION"),
-                "dev_mode": cfg!(debug_assertions),
+                "dev_mode": AppConfig::is_dev_mode(),
                 "locale": "vi-VN",
             },
         });
@@ -171,10 +199,16 @@ impl SessionManager {
         let ends_at_ms = json["exam"]["ends_at"].as_u64().unwrap_or(0);
         let server_time_ms = json["server_time_ms"].as_u64().unwrap_or(0);
         let heartbeat_interval_ms = json["heartbeat_interval_ms"].as_u64().unwrap_or(30_000);
-        let ws_url = json["ws_url"].as_str().unwrap_or("").to_string();
         let chain_seed = json["chain_seed"].as_str()
             .unwrap_or("")
             .to_string();
+        if uuid::Uuid::parse_str(&session_id).is_err() || token.is_empty() || chain_seed.is_empty() {
+            return Err(AppError::Server("Invalid join response".into()));
+        }
+
+        if recovery_id.is_some_and(|id| id != session_id) {
+            return Err(AppError::InvalidState("Máy chủ trả về một phiên khác".into()));
+        }
 
         let local_time_ms = now_ms();
         let clock_offset_ms = server_time_ms as i64 - local_time_ms as i64;
@@ -200,39 +234,50 @@ impl SessionManager {
         };
         let db_conn = Arc::new(Mutex::new(db_conn));
 
-        let ws_url = if ws_url.is_empty() {
-            self.config.server_base_url
-                .replace("https://", "wss://")
-                .replace("http://", "ws://")
-                + "/ws/v1"
-        } else {
-            ws_url
-        };
-
         // Persist session to DB
-        {
-            let conn = db_conn.lock().await;
-            session_repo::insert_session(&conn, &SessionRow {
-                id: session_id.clone(),
-                code: exam_code.clone(),
-                token: token.clone(),
-                server_base_url: self.config.server_base_url.clone(),
-                ws_url: ws_url.clone(),
-                chain_seed,
-                exam_json,
-                student_json,
-                policy_json,
-                state: SessionState::Joined.as_db_str().to_string(),
-                clock_offset_ms,
-                joined_at: local_time_ms as i64,
-                started_at: None,
-                ended_at: None,
-                finish_reason: None,
-                finish_synced: false,
-                last_seq: 0,
-                last_hash: session_id.clone(),
-            })?;
-        }
+        let (initial_seq, initial_hash) = {
+            let mut conn = db_conn.lock().await;
+            let tx = conn.transaction()?;
+            let server_seq = json["last_seq"].as_u64().unwrap_or(0);
+            let server_hash = json["last_hash"].as_str().unwrap_or(&chain_seed);
+            let chain = if let Some(row) = session_repo::get_session_by_id(&tx, &session_id)? {
+                let (seq, hash) = if row.last_seq > server_seq {
+                    (row.last_seq, row.last_hash)
+                } else {
+                    (server_seq, server_hash.to_string())
+                };
+                tx.execute(
+                    "UPDATE session SET token = ?1, policy_json = ?2, state = 'JOINED', last_seq = ?3, last_hash = ?4, finish_reason = NULL, ended_at = NULL, finish_synced = 0, exam_json = ?6, student_json = ?7, clock_offset_ms = ?8 WHERE id = ?5",
+                    rusqlite::params![token, policy_json, seq, hash, session_id, exam_json, student_json, clock_offset_ms],
+                )?;
+                crate::store::outbox::mark_sent(&tx, &session_id, server_seq)?;
+                (seq, hash)
+            } else {
+                session_repo::insert_session(&tx, &SessionRow {
+                    id: session_id.clone(),
+                    code: exam_code.clone(),
+                    token: token.clone(),
+                    server_base_url: self.config.server_base_url.clone(),
+                    ws_url: String::new(),
+                    chain_seed: chain_seed.clone(),
+                    exam_json,
+                    student_json,
+                    policy_json,
+                    state: SessionState::Joined.as_db_str().to_string(),
+                    clock_offset_ms,
+                    joined_at: local_time_ms as i64,
+                    started_at: None,
+                    ended_at: None,
+                    finish_reason: None,
+                    finish_synced: false,
+                    last_seq: server_seq,
+                    last_hash: server_hash.to_string(),
+                })?;
+                (server_seq, server_hash.to_string())
+            };
+            tx.commit()?;
+            chain
+        };
 
         let info = SessionInfo {
             session_id: session_id.clone(),
@@ -269,9 +314,9 @@ impl SessionManager {
 
         let pipeline = EventPipeline::start(
             session_id.clone(),
-            session_id.clone(), // chain seed
-            0,
-            String::new(),
+            chain_seed,
+            initial_seq,
+            initial_hash,
             Arc::new(move |event| {
                 let mut conn = db_for_pipeline.blocking_lock();
                 crate::store::outbox::insert_event_tx(&mut *conn, &event)
@@ -280,9 +325,22 @@ impl SessionManager {
             notify_sync.clone(),
         );
 
-        let sync = SyncService::new();
-
-        let mut active = self.active.lock().await;
+        if recovery_id.is_some() {
+            pipeline.send(crate::events::model::RawEvent::new(
+                crate::events::catalog::SESSION_RESUMED,
+                crate::events::model::EventSource::App,
+                crate::events::model::Severity::Info,
+                serde_json::json!({ "last_seq": initial_seq }),
+                None,
+            ));
+        }
+        let sync_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()?;
+        let http = HttpFallback::new(sync_client, self.config.server_base_url.clone(), token.clone(), session_id.clone());
+        let mut sync = SyncService::new();
+        sync.start(http, session_id.clone(), db_conn.clone(), notify_sync.clone(), app_handle, heartbeat_interval_ms);
         *active = Some(ActiveSession {
             session_id,
             token,
@@ -302,96 +360,116 @@ impl SessionManager {
 
     /// Cancel the current session (from Joined or Ready state)
     pub async fn cancel(&self) -> AppResult<()> {
-        let mut active = self.active.lock().await;
-        if let Some(sess) = active.as_mut() {
-            if !sess.state.can_transition_to(SessionState::Idle) {
-                return Err(AppError::InvalidState(
-                    format!("Cannot cancel from state {:?}", sess.state)
-                ));
+        if let Some(state) = self.get_state().await {
+            if !state.can_transition_to(SessionState::Idle) {
+                return Err(AppError::InvalidState(format!("Cannot cancel from state {state:?}")));
             }
-            if let Some(cancel) = sess.monitor_cancel.take() {
-                cancel.cancel();
-            }
-            if let Some(mut monitors) = sess.monitors.take() {
-                monitors.stop_all();
-            }
-            sess.pipeline.stop();
-            sess.sync.stop();
+            let pending = self.begin_finish("cancelled").await?;
+            self.complete_finish(pending, None).await;
         }
-        *active = None;
         Ok(())
     }
 
-    /// Run preflight checks and transition to Ready
+    pub async fn state_for(&self, id: &str) -> Option<SessionState> {
+        self.active.lock().await.as_ref()
+            .filter(|session| session.session_id == id)
+            .map(|session| session.state)
+    }
+
+    pub async fn update_waiting_policy(&self, id: &str, policy: &serde_json::Value) -> AppResult<()> {
+        let mut active = self.active.lock().await;
+        if let Some(session) = active.as_mut().filter(|session| session.session_id == id &&
+            matches!(session.state, SessionState::Joined | SessionState::Ready)) {
+            let parsed = Policy::from_json(policy);
+            let conn = session.db_conn.lock().await;
+            conn.execute("UPDATE session SET policy_json = ?1 WHERE id = ?2",
+                rusqlite::params![policy.to_string(), id])?;
+            session.policy = parsed;
+        }
+        Ok(())
+    }
+
+    /// Run checks for the current session and persist the result of each recheck.
     pub async fn run_preflight(
         &self,
-        dev_mode: bool,
         on_progress: impl Fn(&str, bool, Option<&str>) + Send + 'static,
     ) -> AppResult<PreflightReport> {
-        {
-            let active = self.active.lock().await;
-            let sess = active.as_ref().ok_or(AppError::InvalidState("No active session".into()))?;
-            if sess.state != SessionState::Joined {
-                return Err(AppError::InvalidState(
-                    format!("Expected Joined, got {:?}", sess.state)
-                ));
-            }
+        let mut active = self.active.lock().await;
+        let sess = active.as_mut().ok_or(AppError::InvalidState("No active session".into()))?;
+        if !matches!(sess.state, SessionState::Joined | SessionState::Ready) {
+            return Err(AppError::InvalidState("Phiên đã rời phòng chờ".into()));
         }
+        {
+            let conn = sess.db_conn.lock().await;
+            session_repo::update_session_state(&conn, &sess.session_id, SessionState::Joined)?;
+        }
+        sess.state = SessionState::Joined;
 
-        let report = super::preflight::run_preflight(dev_mode, on_progress).await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()?;
+        let before = now_ms();
+        let server_time = async {
+            let response = client.get(format!("{}/api/v1/health", self.config.server_base_url))
+                .send().await.ok()?.error_for_status().ok()?;
+            let body: serde_json::Value = response.json().await.ok()?;
+            let after = now_ms();
+            Some((body["server_time_ms"].as_u64()?, before + after.saturating_sub(before) / 2))
+        }.await;
+        let policy = sess.policy.clone();
+        let report = tokio::task::spawn_blocking(move || {
+            super::preflight::run_preflight(&policy, server_time, on_progress)
+        }).await.map_err(|error| AppError::Internal(error.to_string()))?;
 
         if report.all_passed {
-            let mut active = self.active.lock().await;
-            if let Some(sess) = active.as_mut() {
-                sess.state = SessionState::Ready;
+            let conn = sess.db_conn.lock().await;
+            session_repo::update_session_state(&conn, &sess.session_id, SessionState::Ready)?;
+            if let Some((server, local)) = server_time {
+                session_repo::update_clock_offset(&conn, &sess.session_id, server as i64 - local as i64)?;
             }
+            sess.state = SessionState::Ready;
         }
-
         Ok(report)
     }
 
-    /// Start the exam session (transition Ready -> InProgress), returns exam_url
-    pub async fn start(&self) -> AppResult<String> {
+    /// Commit the start only once the exam window has been created.
+    pub async fn start<T>(
+        &self,
+        session_id: &str,
+        open_window: impl FnOnce(&str, &Policy, crate::monitors::EventSender) -> AppResult<T> + Send,
+    ) -> AppResult<(T, Option<tokio::time::Instant>, tokio_util::sync::CancellationToken)> {
         let mut active = self.active.lock().await;
         let sess = active.as_mut().ok_or(AppError::InvalidState("No active session".into()))?;
-        if !sess.state.can_transition_to(SessionState::InProgress) {
-            return Err(AppError::InvalidState(
-                format!("Cannot start from state {:?}", sess.state)
-            ));
+        if sess.session_id != session_id || sess.state != SessionState::Ready {
+            return Err(AppError::InvalidState("Phiên chưa sẵn sàng".into()));
         }
-        sess.state = SessionState::InProgress;
-        let now = crate::events::pipeline::now_ms() as i64;
-
-        // 1. Update session state in DB
+        let deadline = {
+            let conn = sess.db_conn.lock().await;
+            let row = session_repo::get_session_by_id(&conn, &sess.session_id)?
+                .ok_or_else(|| AppError::NotFound("Không tìm thấy phiên".into()))?;
+            let snapshot = row.to_snapshot();
+            snapshot.exam["ends_at"].as_u64().filter(|end| *end > 0).and_then(|end| {
+                let remaining = end.saturating_sub(now_ms().saturating_add_signed(row.clock_offset_ms));
+                tokio::time::Instant::now().checked_add(std::time::Duration::from_millis(remaining))
+            })
+        };
+        let policy = sess.policy.clone();
+        let process_check = tokio::task::spawn_blocking(move || {
+            super::preflight::check_blocked_processes(&policy)
+        }).await.map_err(|error| AppError::Internal(error.to_string()))?;
+        if let Err(message) = process_check {
+            let conn = sess.db_conn.lock().await;
+            session_repo::update_session_state(&conn, &sess.session_id, SessionState::Joined)?;
+            sess.state = SessionState::Joined;
+            return Err(AppError::PreflightFailed(message));
+        }
+        let window = open_window(&sess.exam_url, &sess.policy, sess.pipeline.raw_sender())?;
         {
             let conn = sess.db_conn.lock().await;
-            conn.execute(
-                "UPDATE session SET state = ?1, started_at = ?2 WHERE id = ?3",
-                rusqlite::params![
-                    SessionState::InProgress.as_db_str(),
-                    now,
-                    sess.session_id,
-                ],
-            )?;
+            session_repo::update_session_started(&conn, &sess.session_id, now_ms() as i64)?;
         }
-
-        // 2. Start SyncService
-        let sync_cfg = crate::sync::service::SyncConfig {
-            base_url: self.config.server_base_url.clone(),
-            ws_url: self.config.server_base_url
-                .replace("https://", "wss://")
-                .replace("http://", "ws://") + "/ws/v1",
-            session_id: sess.session_id.clone(),
-            token: sess.token.clone(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
-            heartbeat_interval_ms: 5000,
-        };
-        sess.sync.start(
-            sync_cfg,
-            sess.db_conn.clone(),
-            sess.notify_sync.clone(),
-            |_cmd| {},
-        );
+        sess.state = SessionState::InProgress;
 
         // 3. Start OS Monitors
         let cancel = tokio_util::sync::CancellationToken::new();
@@ -403,20 +481,23 @@ impl SessionManager {
         );
         let monitors = crate::monitors::start_all_monitors(monitor_ctx);
         sess.monitors = Some(monitors);
-        sess.monitor_cancel = Some(cancel);
+        sess.monitor_cancel = Some(cancel.clone());
 
         // 4. Emit EXAM_STARTED event
+        let exam_url = sess.exam_url.clone();
         sess.pipeline.send(crate::events::model::RawEvent::new(
             crate::events::catalog::EXAM_STARTED,
             crate::events::model::EventSource::App,
             crate::events::model::Severity::Info,
-            serde_json::json!({}),
+            serde_json::json!({
+                "trigger": "teacher",
+                "url": exam_url.clone(),
+            }),
             None,
         ));
 
-        let exam_url = sess.exam_url.clone();
         tracing::info!(session_id = %sess.session_id, url = %exam_url, "Exam session started");
-        Ok(exam_url)
+        Ok((window, deadline, cancel))
     }
 
     /// Phase A of finishing a session: stops monitors, records `SESSION_ENDED`,
@@ -424,21 +505,31 @@ impl SessionManager {
     /// so UI windows can close immediately without waiting on network I/O.
     pub async fn begin_finish(&self, reason: &str) -> AppResult<PendingFinish> {
         let mut active = self.active.lock().await;
-        let mut sess = active
-            .take()
+        let sess = active.as_mut()
             .ok_or_else(|| AppError::InvalidState("No active session".into()))?;
+        if reason == "cancelled" && !sess.state.can_transition_to(SessionState::Idle) {
+            return Err(AppError::InvalidState(format!("Cannot cancel from state {:?}", sess.state)));
+        }
 
         if !sess.state.can_transition_to(SessionState::Finishing)
             && !matches!(sess.state, SessionState::Joined | SessionState::Ready)
         {
-            let state = sess.state;
-            *active = Some(sess);
-            return Err(AppError::InvalidState(format!(
-                "Cannot finish from state {:?}",
-                state
-            )));
+            return Err(AppError::InvalidState(format!("Cannot finish from state {:?}", sess.state)));
         }
 
+        let ended_at_ms = now_ms();
+        {
+            let conn = sess.db_conn.lock().await;
+            session_repo::update_session_ended(
+                &conn,
+                &sess.session_id,
+                ended_at_ms as i64,
+                reason,
+            )?;
+        }
+
+        let mut sess = active.take()
+            .ok_or_else(|| AppError::InvalidState("No active session".into()))?;
         // Stop monitors immediately
         if let Some(cancel) = sess.monitor_cancel.take() {
             cancel.cancel();
@@ -456,18 +547,15 @@ impl SessionManager {
             None,
         ));
 
-        let ended_at_ms = now_ms();
-        {
-            let conn = sess.db_conn.lock().await;
-            session_repo::update_session_ended(
-                &conn,
-                &sess.session_id,
-                ended_at_ms as i64,
-                reason,
-            )?;
-        }
-
         tracing::info!(session_id = %sess.session_id, reason = reason, "Exam session finishing");
+        if let Ok(mut status) = self.last_sync_status.lock() {
+            *status = SyncStatus {
+                connection: SyncConnection::Connecting,
+                pending: 0,
+                last_ack_at: None,
+                last_error: None,
+            };
+        }
         Ok(PendingFinish {
             session_id: sess.session_id,
             token: sess.token,
@@ -484,13 +572,13 @@ impl SessionManager {
     /// and emit final `sync-status` + `session-state` events.
     pub async fn complete_finish(
         &self,
-        pending: PendingFinish,
+        mut pending: PendingFinish,
         app_handle: Option<&tauri::AppHandle>,
     ) {
         let _guard = self.finish_lock.lock().await;
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            self.flush_and_finish_inner(&pending),
+            self.flush_and_finish_inner(&mut pending),
         )
         .await;
 
@@ -548,38 +636,45 @@ impl SessionManager {
         );
     }
 
-    async fn flush_and_finish_inner(&self, pending: &PendingFinish) -> AppResult<()> {
+    async fn flush_and_finish_inner(&self, pending: &mut PendingFinish) -> AppResult<()> {
         pending.pipeline.stop_and_wait().await?;
         pending.sync.stop_and_wait().await?;
+        let http = self.finish_transport(&self.config.server_base_url, &pending.token, &pending.session_id)?;
+        Self::send_finish(&http, &pending.db_conn, &pending.session_id, &pending.reason, pending.ended_at_ms).await
+    }
 
+    fn finish_transport(&self, base: &str, token: &str, id: &str) -> AppResult<HttpFallback> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()?;
+        Ok(HttpFallback::new(client, base.to_string(), token.to_string(), id.to_string()))
+    }
+
+    async fn send_finish(
+        http: &HttpFallback,
+        db: &Mutex<rusqlite::Connection>,
+        id: &str,
+        reason: &str,
+        ended_at_ms: u64,
+    ) -> AppResult<()> {
         let (last_seq, mut pending_events) = {
-            let conn = pending.db_conn.lock().await;
+            let conn = db.lock().await;
             let last_seq = conn.query_row(
                 "SELECT last_seq FROM session WHERE id = ?1",
-                [&pending.session_id],
+                [id],
                 |row| row.get::<_, i64>(0),
             )? as u64;
-            let events = crate::store::outbox::fetch_pending(&conn, &pending.session_id, 50)?;
+            let events = crate::store::outbox::fetch_pending(&conn, id, 25)?;
             (last_seq, events)
         };
-
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .map_err(|e| AppError::Network(e.to_string()))?;
-        let http = HttpFallback::new(
-            client,
-            self.config.server_base_url.clone(),
-            pending.token.clone(),
-            pending.session_id.clone(),
-        );
 
         while !pending_events.is_empty() {
             let up_to_seq = http.send_events(&pending_events).await?;
             let marked = {
-                let conn = pending.db_conn.lock().await;
-                let marked = crate::store::outbox::mark_sent(&conn, &pending.session_id, up_to_seq)?;
-                pending_events = crate::store::outbox::fetch_pending(&conn, &pending.session_id, 50)?;
+                let conn = db.lock().await;
+                let marked = crate::store::outbox::mark_sent(&conn, id, up_to_seq)?;
+                pending_events = crate::store::outbox::fetch_pending(&conn, id, 25)?;
                 marked
             };
             if marked == 0 && !pending_events.is_empty() {
@@ -587,8 +682,44 @@ impl SessionManager {
             }
         }
 
-        http.finish(&pending.reason, last_seq, pending.ended_at_ms).await?;
+        http.finish(reason, last_seq, ended_at_ms).await?;
         Ok(())
+    }
+
+    pub async fn retry_finished(&self, id: &str) -> AppResult<SyncStatus> {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(AppError::Validation("Invalid session ID".into()));
+        }
+        let _guard = self.finish_lock.lock().await;
+        let path = self.data_dir.join(format!("{id}.db"));
+        if !path.is_file() {
+            return Err(AppError::NotFound("Session database not found".into()));
+        }
+        let conn = db::open_db(&path)?;
+        let row = session_repo::get_session_by_id(&conn, id)?
+            .ok_or_else(|| AppError::NotFound("Session not found".into()))?;
+        if is_retired_mock_server(&row.server_base_url, &self.config.server_base_url) {
+            return Err(AppError::Validation("Phiên cũ thuộc máy chủ thử nghiệm đã ngừng sử dụng.".into()));
+        }
+        let (Some(reason), Some(ended_at)) = (&row.finish_reason, row.ended_at) else {
+            return Err(AppError::InvalidState("Session has not ended".into()));
+        };
+        let db = Mutex::new(conn);
+        if !row.finish_synced {
+            let http = self.finish_transport(&row.server_base_url, &row.token, id)?;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                Self::send_finish(&http, &db, id, reason, ended_at as u64),
+            ).await.map_err(|_| AppError::Network("Sync timeout".into()))??;
+            session_repo::update_session_finished(&*db.lock().await, id, true)?;
+        }
+        let status = SyncStatus {
+            connection: SyncConnection::Online, pending: 0, last_ack_at: Some(now_ms()), last_error: None,
+        };
+        if let Ok(mut current) = self.last_sync_status.lock() {
+            *current = status.clone();
+        }
+        Ok(status)
     }
 
     /// Finish the exam session end-to-end (convenience wrapper).
@@ -600,66 +731,13 @@ impl SessionManager {
 
     /// Finish any active server session before the application exits.
     pub async fn shutdown(&self) -> AppResult<()> {
-        // Wait for any in-flight `complete_finish` call first.
-        let _finish_wait = self.finish_lock.lock().await;
-        drop(_finish_wait);
-
-        let Some(mut sess) = self.active.lock().await.take() else {
-            return Ok(());
-        };
-        let finish_reason = if sess.state == SessionState::Finishing {
-            "student_finish"
+        if self.get_state().await.is_some() {
+            let pending = self.begin_finish("app_closed").await?;
+            self.complete_finish(pending, None).await;
         } else {
-            "app_closed"
-        };
-
-        if let Some(cancel) = sess.monitor_cancel.take() {
-            cancel.cancel();
+            // Let an in-flight finish complete before exiting.
+            let _finish = self.finish_lock.lock().await;
         }
-        if let Some(mut monitors) = sess.monitors.take() {
-            monitors.stop_all();
-        }
-
-        if sess.state == SessionState::InProgress {
-            sess.pipeline.send(crate::events::model::RawEvent::new(
-                crate::events::catalog::SESSION_ENDED,
-                crate::events::model::EventSource::App,
-                crate::events::model::Severity::Info,
-                serde_json::json!({ "reason": finish_reason }),
-                None,
-            ));
-        }
-
-        let ended_at_ms = now_ms();
-        {
-            let conn = sess.db_conn.lock().await;
-            session_repo::update_session_ended(
-                &conn,
-                &sess.session_id,
-                ended_at_ms as i64,
-                finish_reason,
-            )?;
-        }
-
-        let pending = PendingFinish {
-            session_id: sess.session_id,
-            token: sess.token,
-            pipeline: sess.pipeline,
-            sync: sess.sync,
-            db_conn: sess.db_conn,
-            reason: finish_reason.to_string(),
-            ended_at_ms,
-        };
-        self.flush_and_finish_inner(&pending).await?;
-        {
-            let conn = pending.db_conn.lock().await;
-            session_repo::update_session_finished(&conn, &pending.session_id, true)?;
-        }
-
-        tracing::info!(
-            session_id = %pending.session_id,
-            "Session finished during application shutdown"
-        );
         Ok(())
     }
 
@@ -685,45 +763,106 @@ impl SessionManager {
     /// Get recovery info if a session was interrupted (looks at all DB files in data_dir)
     pub async fn get_recovery(&self) -> AppResult<Option<RecoveryInfo>> {
         let data_dir = self.data_dir.clone();
+        let configured_server = self.config.server_base_url.clone();
         tokio::task::spawn_blocking(move || -> AppResult<Option<RecoveryInfo>> {
             let entries = std::fs::read_dir(&data_dir)
                 .map_err(|e| AppError::Internal(e.to_string()))?;
+            let mut recovery: Option<RecoveryInfo> = None;
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("db") {
-                    if let Ok(conn) = db::open_db(&path) {
-                        if let Ok(Some(row)) = session_repo::get_active_session(&conn) {
-                            if matches!(row.state.as_str(), "IN_PROGRESS" | "FINISHING") {
-                                let pending = crate::store::outbox::count_pending(&conn, &row.id)
-                                    .unwrap_or(0);
-                                return Ok(Some(RecoveryInfo {
-                                    session_id: row.id,
-                                    exam_title: serde_json::from_str::<serde_json::Value>(&row.exam_json)
-                                        .ok()
-                                        .and_then(|v| v["title"].as_str().map(|s| s.to_string()))
-                                        .unwrap_or_default(),
-                                    joined_at: row.joined_at,
-                                    state: row.state,
-                                    unsynced_events: pending,
-                                }));
-                            }
-                        }
-                    }
+                if path.extension().and_then(|e| e.to_str()) != Some("db") {
+                    continue;
                 }
+                let Some(id) = path.file_stem().and_then(|id| id.to_str()) else { continue };
+                if uuid::Uuid::parse_str(id).is_err() {
+                    continue;
+                }
+                let conn = match db::open_db(&path) {
+                    Ok(conn) => conn,
+                    Err(error) => {
+                        tracing::warn!(%id, %error, "Cannot open a recovery database");
+                        continue;
+                    }
+                };
+                let Some(row) = session_repo::get_session_by_id(&conn, id)? else { continue };
+                if is_retired_mock_server(&row.server_base_url, &configured_server) {
+                    continue;
+                }
+                if (row.started_at.is_none() && !matches!(row.state.as_str(), "IN_PROGRESS" | "FINISHING" | "FINISHED"))
+                    || row.finish_synced
+                {
+                    continue;
+                }
+                if recovery.as_ref().is_some_and(|candidate| candidate.joined_at >= row.joined_at) {
+                    continue;
+                }
+                let snapshot = row.to_snapshot();
+                recovery = Some(RecoveryInfo {
+                    unsynced_events: crate::store::outbox::count_pending(&conn, &row.id)?,
+                    exam_title: snapshot.exam["title"].as_str().unwrap_or_default().to_owned(),
+                    joined_at: row.joined_at,
+                    session_id: row.id,
+                    state: if row.finish_reason.is_none() { "IN_PROGRESS".into() } else { row.state },
+                });
             }
-            Ok(None)
+            Ok(recovery)
         })
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?
     }
 
-    /// Resume a previously interrupted session (M8)
-    pub async fn resume(&self) -> AppResult<()> {
-        Err(AppError::Internal("Recovery not yet implemented".into()))
+    async fn open_recovery(&self, id: &str) -> AppResult<(rusqlite::Connection, SessionRow)> {
+        if self.active.lock().await.is_some() || uuid::Uuid::parse_str(id).is_err() {
+            return Err(AppError::InvalidState("Không thể khôi phục phiên này".into()));
+        }
+        let path = self.data_dir.join(format!("{id}.db"));
+        if !path.is_file() {
+            return Err(AppError::NotFound("Không tìm thấy dữ liệu phiên".into()));
+        }
+        let conn = db::open_db(&path)?;
+        let row = session_repo::get_session_by_id(&conn, id)?
+            .ok_or_else(|| AppError::NotFound("Không tìm thấy phiên".into()))?;
+        Ok((conn, row))
     }
 
-    /// Discard a recovery-candidate session
-    pub async fn discard_recovery(&self) -> AppResult<()> {
+    pub async fn resume(&self, id: &str, app: tauri::AppHandle) -> AppResult<SessionInfo> {
+        let (_, row) = self.open_recovery(id).await?;
+        if row.state != "IN_PROGRESS" && (row.started_at.is_none() || row.finish_reason.is_some()) {
+            return Err(AppError::InvalidState("Phiên đã kết thúc".into()));
+        }
+        if row.server_base_url != self.config.server_base_url {
+            return Err(AppError::Validation("Hãy cấu hình lại địa chỉ máy chủ của phiên này".into()));
+        }
+        let student = row.to_snapshot().student;
+        let name = student["name"].as_str().unwrap_or_default().to_owned();
+        let student_id = student["id"].as_str().unwrap_or_default().to_owned();
+        self.join_internal(row.code, name, student_id, app, Some(id)).await
+    }
+
+    pub async fn discard_recovery(&self, id: &str) -> AppResult<()> {
+        {
+            let _guard = self.finish_lock.lock().await;
+            let (mut conn, row) = self.open_recovery(id).await?;
+            if row.state == "IN_PROGRESS" || (row.started_at.is_some() && row.finish_reason.is_none()) {
+                use crate::events::{catalog::SESSION_ENDED, hash::compute_hash, model::{Event, EventSource, Severity}};
+                let ended_at = now_ms();
+                let event_id = uuid::Uuid::now_v7().to_string();
+                let seq = row.last_seq + 1;
+                let payload = serde_json::json!({ "reason": "fatal_error" });
+                let hash = compute_hash(&row.last_hash, &event_id, id, seq, SESSION_ENDED, ended_at, &payload);
+                let tx = conn.transaction()?;
+                crate::store::outbox::insert_event(&tx, &Event {
+                    id: event_id, session_id: id.into(), seq, event_type: SESSION_ENDED.into(),
+                    source: EventSource::App, severity: Severity::Info, ts: ended_at, mono_ms: 0,
+                    payload, prev_hash: row.last_hash, hash,
+                })?;
+                session_repo::update_session_ended(&tx, id, ended_at as i64, "fatal_error")?;
+                tx.commit()?;
+            } else if !matches!(row.state.as_str(), "FINISHING" | "FINISHED") {
+                return Err(AppError::InvalidState("Phiên này không cần khôi phục".into()));
+            }
+        }
+        self.retry_finished(id).await?;
         Ok(())
     }
 
@@ -862,7 +1001,7 @@ mod tests {
         assert_eq!(mgr.get_state().await, Some(SessionState::InProgress));
         assert!(mgr.get_snapshot().await.unwrap().is_some());
 
-        let pending = mgr.begin_finish("student_finish").await.unwrap();
+        let mut pending = mgr.begin_finish("student_finish").await.unwrap();
         assert_eq!(mgr.get_state().await, None);
         assert!(mgr.get_snapshot().await.unwrap().is_none());
 

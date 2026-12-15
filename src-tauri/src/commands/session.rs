@@ -19,7 +19,6 @@ pub async fn session_join(
     student_name: String,
     student_id: String,
 ) -> Result<SessionInfo, String> {
-    tracing::info!(exam_code = %exam_code, student_id = %student_id, "session_join called");
     state
         .session_manager
         .join(exam_code, student_name, student_id, app_handle)
@@ -36,46 +35,69 @@ pub async fn session_cancel(state: State<'_, AppState>) -> Result<(), String> {
 /// Run preflight checks
 #[tauri::command]
 pub async fn preflight_run(state: State<'_, AppState>) -> Result<PreflightReport, String> {
-    let dev_mode = state.dev_mode;
     state
         .session_manager
-        .run_preflight(dev_mode, |_id, _ok, _msg| {})
+        .run_preflight(|_id, _ok, _msg| {})
         .await
         .map_err(map_err)
 }
 
 /// Start the exam (transition Ready -> InProgress) and open unified fullscreen exam window
-#[tauri::command]
-pub async fn session_start(
-    state: State<'_, AppState>,
-    app_handle: tauri::AppHandle,
-) -> Result<(), String> {
-    let exam_url = state.session_manager.start().await.map_err(map_err)?;
-
-    let dev_mode = state.dev_mode;
-    let policy = state.session_manager.get_policy().await;
-    match crate::webview::exam_window::create_exam_window(&app_handle, &exam_url, &policy, dev_mode) {
-        Ok(handle) => {
-            // Convert HWND to Send-safe isize BEFORE any `.await` so the command future stays Send.
-            #[cfg(target_os = "windows")]
-            let hwnd_raw = handle.window.hwnd().ok().map(|h| h.0 as isize);
-            drop(handle);
-
-            #[cfg(target_os = "windows")]
-            if let Some(raw) = hwnd_raw {
-                let mut lockdown = state.lockdown_manager.lock().await;
-                lockdown.engage(raw);
+pub async fn perform_start(app_handle: &tauri::AppHandle, session_id: &str) -> Result<(), String> {
+    let state = app_handle.state::<AppState>();
+    let mut lockdown = state.lockdown_manager.lock().await;
+    let start = state.session_manager.start(session_id, |exam_url, policy, events| {
+        let handle = crate::webview::exam_window::create_exam_window(
+            app_handle, exam_url, policy, state.dev_mode, events.clone(),
+        )?;
+        #[cfg(windows)]
+        {
+            let hwnd = handle.window.hwnd().map_err(|error| {
+                crate::error::AppError::Internal(error.to_string())
+            })?;
+            Ok((hwnd.0 as isize, policy.lock_keyboard, events))
+        }
+        #[cfg(not(windows))]
+        Ok(())
+    }).await;
+    let (window, deadline, cancelled) = match start {
+        Ok(started) => started,
+        Err(crate::error::AppError::PreflightFailed(message)) => {
+            let _ = app_handle.emit_to("main", "preflight-process-blocked", &message);
+            return Err(map_err(crate::error::AppError::PreflightFailed(message)));
+        }
+        Err(error) => {
+            if state.session_manager.get_state().await != Some(crate::session::state::SessionState::InProgress) {
+                crate::webview::exam_window::close_exam_windows(app_handle);
             }
-            tracing::info!(url = %exam_url, "Unified exam window opened");
+            let _ = app_handle.emit("hud-notice", serde_json::json!({
+                "level": "warning",
+                "text": "Không thể mở cửa sổ thi. Ứng dụng sẽ thử lại.",
+            }));
+            return Err(map_err(error));
         }
-        Err(e) => {
-            tracing::error!("Failed to open exam window: {}", e);
-            return Err(map_err(crate::error::AppError::Internal(format!(
-                "Cannot open exam window: {}",
-                e
-            ))));
-        }
+    };
+    #[cfg(windows)]
+    lockdown.engage(window.0, window.1, app_handle.clone(), window.2);
+
+    if let Some(deadline) = deadline {
+        let app = app_handle.clone();
+        let id = session_id.to_owned();
+        tauri::async_runtime::spawn(async move {
+            tokio::select! {
+                _ = cancelled.cancelled() => {}
+                _ = tokio::time::sleep_until(deadline) => {
+                    if let Err(error) = perform_finish_for(&app, "expired", Some(&id)).await {
+                        tracing::warn!(%error, "Cannot finish expired exam");
+                    }
+                }
+            }
+        });
     }
+    if let Some(main) = app_handle.get_webview_window("main") {
+        let _ = main.eval("window.location.hash = '#/running'");
+    }
+    let _ = app_handle.emit("session-state", serde_json::json!({ "state": "IN_PROGRESS" }));
     Ok(())
 }
 
@@ -85,37 +107,51 @@ pub async fn session_start(
 ///   3. Close exam window (+ child hud/exam webviews) & show main at #/summary immediately
 ///   4. Flush pipeline/outbox, POST /finish, mark FINISHED in DB, emit sync-status & session-state
 pub async fn perform_finish(app_handle: &tauri::AppHandle, reason: &str) -> Result<(), String> {
+    perform_finish_for(app_handle, reason, None).await
+}
+
+pub async fn perform_finish_for(
+    app_handle: &tauri::AppHandle,
+    reason: &str,
+    session_id: Option<&str>,
+) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
 
-    // 1. Disengage lockdown FIRST (spec §4: "Gỡ keyboard hook và kiosk trước tiên")
-    {
+    let pending_finish = {
         let mut lockdown = state.lockdown_manager.lock().await;
+        if let Some(id) = session_id {
+            if state.session_manager.state_for(id).await.is_none() {
+                return Ok(());
+            }
+        }
+        let pending = state.session_manager.begin_finish(reason).await.map_err(map_err)?;
         lockdown.disengage();
-    }
-
-    // 2. Begin finish (stops monitors, records SESSION_ENDED, removes active session)
-    let pending_finish = state
-        .session_manager
-        .begin_finish(reason)
-        .await
-        .map_err(map_err)?;
+        pending
+    };
 
     // 3. Close exam + HUD immediately and restore main window at #/summary
+    tracing::info!("Step 3: Closing exam windows and showing main window...");
     crate::webview::exam_window::close_exam_windows(app_handle);
     if let Some(main) = app_handle.get_webview_window("main") {
+        tracing::info!("Navigating main window to #/summary");
         let _ = main.eval("window.location.hash = '#/summary'");
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();
+        tracing::info!("Main window restored");
+    } else {
+        tracing::warn!("Main window not found");
     }
     let _ = app_handle.emit("session-state", serde_json::json!({ "state": "FINISHING" }));
 
     // 4. Flush outbox + POST /finish + mark FINISHED in SQLite (up to 15s)
+    tracing::info!("Step 4: Completing finish (flushing outbox, calling POST /finish)...");
     state
         .session_manager
         .complete_finish(pending_finish, Some(app_handle))
         .await;
 
+    tracing::info!("perform_finish completed successfully");
     Ok(())
 }
 
@@ -153,14 +189,21 @@ pub async fn session_get_recovery(
 
 /// Resume an interrupted session
 #[tauri::command]
-pub async fn session_resume(state: State<'_, AppState>) -> Result<(), String> {
-    state.session_manager.resume().await.map_err(map_err)
+pub async fn session_resume(
+    state: State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    session_id: String,
+) -> Result<SessionInfo, String> {
+    state.session_manager.resume(&session_id, app_handle).await.map_err(map_err)
 }
 
 /// Discard a recovery-candidate session
 #[tauri::command]
-pub async fn session_discard(state: State<'_, AppState>) -> Result<(), String> {
-    state.session_manager.discard_recovery().await.map_err(map_err)
+pub async fn session_discard(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state.session_manager.discard_recovery(&session_id).await.map_err(map_err)
 }
 
 /// Emergency exit with code verification
@@ -210,8 +253,17 @@ pub async fn sync_get_status(
 
 /// Trigger sync retry immediately
 #[tauri::command]
-pub async fn sync_retry_now(state: State<'_, AppState>) -> Result<(), String> {
-    state.session_manager.trigger_sync().await;
+pub async fn sync_retry_now(
+    state: State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    if let Some(id) = session_id {
+        let status = state.session_manager.retry_finished(&id).await.map_err(map_err)?;
+        let _ = app_handle.emit("sync-status", status);
+    } else {
+        state.session_manager.trigger_sync().await;
+    }
     Ok(())
 }
 

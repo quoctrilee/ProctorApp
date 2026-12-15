@@ -55,7 +55,7 @@ impl Default for Policy {
 impl Policy {
     /// Parse from server JSON value.
     /// Supports both flat format (lock_keyboard, clear_clipboard...)
-    /// and nested format (enforcement, navigation, monitoring...) from mock server.
+    /// and the nested policy format documented by the protocol.
     pub fn from_json(value: &serde_json::Value) -> Self {
         let default = Self::default();
 
@@ -63,7 +63,7 @@ impl Policy {
         let is_nested = value.get("enforcement").is_some() || value.get("navigation").is_some();
 
         if is_nested {
-            // Nested format (mock server)
+            // Nested policy format
             let enforcement = &value["enforcement"];
             let navigation = &value["navigation"];
             let monitoring = &value["monitoring"];

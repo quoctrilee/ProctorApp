@@ -26,84 +26,93 @@ impl PreflightReport {
     }
 }
 
-/// Run all preflight checks. Emits progress via `on_progress` callback.
-pub async fn run_preflight(
-    _dev_mode: bool,
+/// Run the checks required before accepting a start command.
+pub fn run_preflight(
+    policy: &super::policy::Policy,
+    server_time: Option<(u64, u64)>,
     on_progress: impl Fn(&str, bool, Option<&str>),
 ) -> PreflightReport {
-    let mut checks = Vec::new();
+    let checks = [
+        ("server_reachable", match server_time {
+            Some(_) => (true, None),
+            None => (false, Some("Không kết nối được với máy chủ thi".into())),
+        }),
+        ("webview2_runtime", (true, None)), // This command runs from the WebView2 launcher.
+        ("os_version", check_os_version()),
+        ("single_monitor", check_monitor_count(policy.max_monitors)),
+        ("not_vm", if policy.vm_detect { check_not_vm() } else { (true, None) }),
+        ("not_remote_desktop", check_not_remote_desktop()),
+        ("blocked_processes", match check_blocked_processes(policy) {
+            Ok(()) => (true, None),
+            Err(message) => (false, Some(message)),
+        }),
+        ("clock_integrity", match server_time {
+            Some((server, local)) if server.abs_diff(local) >= 60_000 =>
+                (true, Some("Đồng hồ máy lệch ít nhất 60 giây so với máy chủ".into())),
+            _ => (true, None),
+        }),
+    ];
+    PreflightReport::new(checks.into_iter().map(|(id, (passed, message))| {
+        on_progress(id, passed, message.as_deref());
+        CheckResult { id: id.into(), passed, message }
+    }).collect())
+}
 
-    // Check 1: OS version (Windows 10+ required)
-    let (os_ok, os_msg) = check_os_version();
-    on_progress("os_version", os_ok, os_msg.as_deref());
-    checks.push(CheckResult {
-        id: "os_version".into(),
-        passed: os_ok,
-        message: os_msg,
-    });
-
-    // Check 2: Single monitor (unless policy allows more)
-    let (monitor_ok, monitor_msg) = check_single_monitor();
-    on_progress("single_monitor", monitor_ok, monitor_msg.as_deref());
-    checks.push(CheckResult {
-        id: "single_monitor".into(),
-        passed: monitor_ok,
-        message: monitor_msg,
-    });
-
-    // Check 3: VM detection
-    let (vm_ok, vm_msg) = check_not_vm();
-    on_progress("not_vm", vm_ok, vm_msg.as_deref());
-    checks.push(CheckResult {
-        id: "not_vm".into(),
-        passed: vm_ok,
-        message: vm_msg,
-    });
-
-    // Check 4: Remote desktop session
-    let (rdp_ok, rdp_msg) = check_not_remote_desktop();
-    on_progress("not_remote_desktop", rdp_ok, rdp_msg.as_deref());
-    checks.push(CheckResult {
-        id: "not_remote_desktop".into(),
-        passed: rdp_ok,
-        message: rdp_msg,
-    });
-
-    // Check 5: Clock integrity (not too far from NTP)
-    let (clock_ok, clock_msg) = check_clock_integrity();
-    on_progress("clock_integrity", clock_ok, clock_msg.as_deref());
-    checks.push(CheckResult {
-        id: "clock_integrity".into(),
-        passed: clock_ok,
-        message: clock_msg,
-    });
-
-    PreflightReport::new(checks)
+#[cfg(windows)]
+fn read_registry(key: &str, value: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let output = std::process::Command::new("reg.exe")
+        .args(["query", key, "/v", value])
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).lines()
+        .find_map(|line| line.split_once("REG_SZ").map(|(_, data)| data.trim().to_owned()))
 }
 
 fn check_os_version() -> (bool, Option<String>) {
-    // On Windows: require Windows 10 (build 10240+)
-    #[cfg(target_os = "windows")]
-    {
-        // We use the kernel32 version API via the windows crate
-        // For now, return true (stub)
-        (true, None)
+    #[cfg(windows)]
+    if read_registry(
+        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuildNumber",
+    ).and_then(|build| build.parse::<u32>().ok()).is_some_and(|build| build >= 19041) {
+        return (true, None);
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        (false, Some("Windows required".into()))
-    }
+    (false, Some("Yêu cầu Windows build 19041 trở lên".into()))
 }
 
-fn check_single_monitor() -> (bool, Option<String>) {
-    // Check monitor count via EnumDisplayMonitors
-    // Stub: always pass in this iteration
-    (true, None)
+fn check_monitor_count(max: u32) -> (bool, Option<String>) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
+        let count = unsafe { GetSystemMetrics(SM_CMONITORS) }.max(0) as u32;
+        if count > 0 && count <= max {
+            return (true, None);
+        }
+        return (false, Some(format!("Phát hiện {count} màn hình, cho phép tối đa {max}")));
+    }
+    #[cfg(not(windows))]
+    (false, Some(format!("Không xác minh được giới hạn {max} màn hình")))
 }
 
 fn check_not_vm() -> (bool, Option<String>) {
-    // Check CPUID hypervisor bit and WMI
-    // Stub: always pass
+    #[cfg(windows)]
+    {
+        let key = r"HKLM\HARDWARE\DESCRIPTION\System\BIOS";
+        let firmware: Vec<_> = ["SystemManufacturer", "SystemProductName", "BIOSVendor"]
+            .into_iter().filter_map(|value| read_registry(key, value)).collect();
+        if firmware.is_empty() {
+            return (false, Some("Không đọc được thông tin máy để kiểm tra máy ảo".into()));
+        }
+        let firmware = firmware.join(" ").to_ascii_lowercase();
+        if ["vmware", "virtualbox", "qemu", "kvm", "xen", "parallels", "virtual machine"]
+            .iter().any(|marker| firmware.contains(marker))
+        {
+            return (false, Some("Phát hiện môi trường máy ảo".into()));
+        }
+    }
     (true, None)
 }
 
@@ -126,8 +135,42 @@ fn check_not_remote_desktop() -> (bool, Option<String>) {
     }
 }
 
-fn check_clock_integrity() -> (bool, Option<String>) {
-    // Compare wall clock vs monotonic for drift
-    // Stub: always pass
-    (true, None)
+pub(super) fn check_blocked_processes(policy: &super::policy::Policy) -> Result<(), String> {
+    if !policy.block_processes {
+        return Ok(());
+    }
+    use crate::monitors::process::{active_blacklist, snapshot_processes};
+
+    let blacklist = active_blacklist(policy);
+    let processes = snapshot_processes().map_err(|error| {
+        tracing::warn!(%error, "Cannot scan running processes during preflight");
+        "Không thể kiểm tra các ứng dụng đang chạy. Vui lòng kiểm tra lại.".to_owned()
+    })?;
+    let mut blocked: Vec<_> = processes.keys().filter(|name| blacklist.contains(*name)).collect();
+    blocked.sort_unstable();
+    if blocked.is_empty() {
+        return Ok(());
+    }
+    let names = blocked.into_iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+    Err(format!("Hãy thoát các ứng dụng đang chạy: {names}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_rejects_a_running_process_from_the_policy() {
+        let executable = std::env::current_exe().unwrap();
+        let name = executable.file_name().unwrap().to_str().unwrap();
+        let mut policy = super::super::policy::Policy {
+            process_blacklist: vec![name.to_uppercase()],
+            ..Default::default()
+        };
+        let message = check_blocked_processes(&policy).unwrap_err();
+        assert!(message.contains(&name.to_lowercase()));
+
+        policy.block_processes = false;
+        assert!(check_blocked_processes(&policy).is_ok());
+    }
 }

@@ -81,8 +81,8 @@ pub fn insert_session(conn: &Connection, row: &SessionRow) -> AppResult<()> {
             row.state,
             row.clock_offset_ms,
             row.joined_at,
-            0i64,
-            "",
+            row.last_seq,
+            row.last_hash,
         ],
     )?;
     Ok(())
@@ -102,7 +102,7 @@ pub fn update_session_state(
 
 pub fn update_session_started(conn: &Connection, session_id: &str, started_at: i64) -> AppResult<()> {
     conn.execute(
-        "UPDATE session SET state = 'IN_PROGRESS', started_at = ?1 WHERE id = ?2",
+        "UPDATE session SET state = 'IN_PROGRESS', started_at = COALESCE(started_at, ?1) WHERE id = ?2",
         params![started_at, session_id],
     )?;
     Ok(())
