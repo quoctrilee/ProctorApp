@@ -21,19 +21,34 @@
   if (CFG.blockPrint) window.addEventListener("beforeprint", () => send("PRINT_ATTEMPT"), true);
 
   if (CFG.blockFileDrop) {
-    ["dragover", "drop"].forEach((n) => document.addEventListener(n, (e) => {
-      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
-        stop(e); if (n === "drop") send("FILE_DROP_BLOCKED", { count: e.dataTransfer.files.length });
-      }
-    }, true));
+    window.addEventListener("dragstart", (e) => {
+      stop(e);
+      send("DRAG_START_BLOCKED");
+    }, true);
+    for (const name of ["dragenter", "dragover", "drop"]) {
+      window.addEventListener(name, (e) => {
+        stop(e);
+        if (name !== "drop") return;
+        if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+          send("FILE_DROP_BLOCKED", { count: e.dataTransfer.files.length });
+        } else {
+          send("DROP_BLOCKED");
+        }
+      }, true);
+    }
   }
 
   const comboOf = (e) => [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win", e.key].filter(Boolean).join("+");
-  const blocked = new Set(CFG.blockedKeys || []);
+  const blocked = new Map((CFG.blockedKeys || []).map((key) => [key.toLowerCase(), key]));
   let times = [];
   document.addEventListener("keydown", (e) => {
-    const c = comboOf(e);
-    if (blocked.has(c)) { stop(e); send("KEY_BLOCKED", { combo: c }); return; }
+    const combo = blocked.get(comboOf(e).toLowerCase());
+    if (combo) {
+      stop(e);
+      if (!e.repeat) send("KEY_BLOCKED", { combo });
+      return;
+    }
+    if (e.repeat) return;
     if (CFG.anomaly && CFG.anomaly.enabled) {
       const n = performance.now(); times.push(n);
       if (times.length > CFG.anomaly.windowKeys) times.shift();

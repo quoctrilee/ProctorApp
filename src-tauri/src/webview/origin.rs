@@ -22,6 +22,10 @@ impl OriginMatcher {
             Err(_) => return false,
         };
 
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return false;
+        }
+
         // If loopback is allowed (e.g. dev mode or configured for testing)
         if self.allow_loopback {
             if let Some(host) = parsed.host_str() {
@@ -150,6 +154,14 @@ mod tests {
         assert!(matcher.is_allowed("http://localhost:8787/test"));
         assert!(matcher.is_allowed("http://127.0.0.1:3000/"));
         assert!(!matcher.is_allowed("https://google.com"));
+    }
+
+    #[test]
+    fn wildcard_cannot_allow_non_web_protocols() {
+        let matcher = OriginMatcher::new(vec!["*".into()], true);
+        assert!(!matcher.is_allowed("file:///C:/Windows/win.ini"));
+        assert!(!matcher.is_allowed("proctor://join/EXAM"));
+        assert!(matcher.is_allowed("https://exam.vku.udn.vn/"));
     }
 
     #[test]

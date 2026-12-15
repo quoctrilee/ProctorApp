@@ -131,21 +131,14 @@ impl WebviewBridge {
         let ts = parsed["ts"].as_u64().unwrap_or_else(now_ms);
         let payload = parsed.get("payload").cloned().unwrap_or(serde_json::json!({}));
 
-        // Rate limit check
-        {
-            let mut limiter = self.rate_limiter.lock().ok()?;
-            if !limiter.check_and_inc(msg_type) {
-                tracing::warn!(msg_type = msg_type, "WebView bridge: rate limit exceeded");
-                return None;
-            }
-        }
-
         let (event_type, severity) = match msg_type {
             "PAGE_READY" => ("EXAM_PAGE_LOADED", Severity::Info),
             "PAGE_VISIBILITY_CHANGED" => ("WEBVIEW_VISIBILITY_CHANGED", Severity::Warning),
             "CLIPBOARD_BLOCKED" => ("CLIPBOARD_BLOCKED", Severity::Warning),
             "CONTEXT_MENU_BLOCKED" => ("CONTEXT_MENU_BLOCKED", Severity::Info),
             "PRINT_ATTEMPT" => ("PRINT_ATTEMPT", Severity::Warning),
+            "DRAG_START_BLOCKED" => ("DRAG_START_BLOCKED", Severity::Warning),
+            "DROP_BLOCKED" => ("DROP_BLOCKED", Severity::Warning),
             "FILE_DROP_BLOCKED" => ("FILE_DROP_BLOCKED", Severity::Warning),
             "KEY_BLOCKED" => ("SHORTCUT_BLOCKED", Severity::Warning),
             "INPUT_ANOMALY" => ("INPUT_ANOMALY", Severity::Warning),
@@ -156,6 +149,10 @@ impl WebviewBridge {
                 return None;
             }
         };
+
+        if !self.rate_limiter.lock().ok()?.check_and_inc(msg_type) {
+            return None;
+        }
 
         Some(RawEvent {
             event_type: event_type.to_string(),

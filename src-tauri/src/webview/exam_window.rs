@@ -69,6 +69,7 @@ pub fn create_exam_window(
     exam_url: &str,
     policy: &Policy,
     dev_mode: bool,
+    events: crate::monitors::EventSender,
 ) -> AppResult<ExamWindowHandle> {
     // ── 1. Build bridge + init script + origin matcher ───────────────────────
     let bridge = Arc::new(WebviewBridge::new());
@@ -94,6 +95,10 @@ pub fn create_exam_window(
 
     let exam_parsed = url::Url::parse(exam_url)
         .map_err(|e| crate::error::AppError::Validation(format!("Invalid exam URL: {}", e)))?;
+
+    if !matches!(exam_parsed.scheme(), "https" | "http") || exam_parsed.host().is_none() {
+        return Err(crate::error::AppError::Validation("Địa chỉ trang thi không hợp lệ".into()));
+    }
 
     // Ensure the exam start URL's origin is always permitted (spec §5 start_url_always_allowed)
     let mut allowed_origins = policy.allowed_origins.clone();
@@ -161,16 +166,30 @@ pub fn create_exam_window(
     // ── 5. Add child webview "exam" (remaining area, isolated: NO capabilities) ─
     let nav_matcher = origin_matcher.clone();
     let app_for_nav = app.clone();
+    let nav_events = events.clone();
+    let popup_events = events.clone();
+    let download_events = events.clone();
     let exam_builder = WebviewBuilder::new("exam", WebviewUrl::External(exam_parsed))
         .initialization_script(&init_script)
         .devtools(dev_mode)
         .incognito(!dev_mode)
+        .on_new_window(move |_url, _features| {
+            record_block(&popup_events, "WINDOW_OPEN_BLOCKED");
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .on_download(move |_, event| {
+            if matches!(event, tauri::webview::DownloadEvent::Requested { .. }) {
+                record_block(&download_events, "DOWNLOAD_BLOCKED");
+                return false;
+            }
+            true
+        })
         .on_navigation(move |url| {
             let s = url.as_str();
             if s == "about:blank" || nav_matcher.is_allowed(s) {
                 true
             } else {
-                tracing::warn!(url = %s, "Navigation blocked by OriginMatcher");
+                record_block(&nav_events, "NAVIGATION_BLOCKED");
                 let _ = app_for_nav.emit(
                     "hud-notice",
                     serde_json::json!({
@@ -190,6 +209,23 @@ pub fn create_exam_window(
             LogicalSize::new(logical_w, exam_h),
         )
         .map_err(|e| crate::error::AppError::Internal(format!("Failed to add exam webview: {}", e)))?;
+
+    for view in [&hud_webview, &exam_webview] {
+        let drop_events = events.clone();
+        view.on_webview_event(move |event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                use crate::events::model::{EventSource, RawEvent, Severity};
+                let _ = drop_events.try_send(RawEvent::new(
+                    "FILE_DROP_BLOCKED", EventSource::Webview, Severity::Warning,
+                    serde_json::json!({ "count": paths.len() }), None,
+                ));
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    attach_bridge(&exam_webview, bridge.clone(), origin_matcher.clone(), events)
+        .map_err(|error| crate::error::AppError::Internal(error.to_string()))?;
 
     // ── 6. Sync child bounds on resize/DPI change & handle CloseRequested ────
     let app_for_ev = app.clone();
@@ -272,6 +308,63 @@ pub fn create_exam_window(
         exam_webview,
         bridge,
         origin_matcher,
+    })
+}
+
+fn record_block(events: &crate::monitors::EventSender, kind: &str) {
+    use crate::events::model::{EventSource, RawEvent, Severity};
+    let _ = events.try_send(RawEvent::new(
+        kind, EventSource::Webview, Severity::Warning, serde_json::json!({}), Some(kind.into()),
+    ));
+}
+
+#[cfg(windows)]
+fn attach_bridge(
+    view: &Webview,
+    bridge: Arc<WebviewBridge>,
+    origins: OriginMatcher,
+    events: crate::monitors::EventSender,
+) -> tauri::Result<()> {
+    use webview2_com::{take_pwstr, PermissionRequestedEventHandler, WebMessageReceivedEventHandler};
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_STATE_DENY;
+
+    view.with_webview(move |platform| {
+        let install = || unsafe {
+            let webview = platform.controller().CoreWebView2()?;
+            let mut token = 0;
+            let permission_events = events.clone();
+            webview.add_PermissionRequested(
+                &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                        record_block(&permission_events, "PERMISSION_DENIED");
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            webview.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut source = Default::default();
+                    args.Source(&mut source)?;
+                    if !origins.is_allowed(&take_pwstr(source)) {
+                        return Ok(());
+                    }
+                    let mut message = Default::default();
+                    if args.TryGetWebMessageAsString(&mut message).is_ok() {
+                        if let Some(event) = bridge.handle_message(&take_pwstr(message)) {
+                            let _ = events.try_send(event);
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )
+        };
+        if let Err(error) = install() {
+            tracing::error!(%error, "Cannot attach exam WebView2 event bridge");
+        }
     })
 }
 
