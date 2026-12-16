@@ -10,6 +10,11 @@ fn map_err(e: crate::error::AppError) -> String {
     serde_json::to_string(&ErrorResponse::from(&e)).unwrap_or_else(|_| e.to_string())
 }
 
+#[tauri::command]
+pub async fn audio_status(state: State<'_, AppState>) -> Result<Option<crate::monitors::audio::AudioStatus>, String> {
+    Ok(state.session_manager.audio_status().await)
+}
+
 /// Join an exam session using an exam code
 #[tauri::command]
 pub async fn session_join(

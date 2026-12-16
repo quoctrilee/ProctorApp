@@ -14,6 +14,7 @@ fn main() {
         "webcam_open_settings",
         "webcam_view",
         "webcam_next",
+        "audio_status",
         "session_get_recovery",
         "session_resume",
         "session_discard",

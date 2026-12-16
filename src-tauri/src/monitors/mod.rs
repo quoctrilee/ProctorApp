@@ -34,6 +34,7 @@ pub type EventSender = tokio::sync::mpsc::Sender<RawEvent>;
 /// Context provided to each monitor at startup
 #[derive(Clone)]
 pub struct MonitorCtx {
+    pub audio: Option<Arc<audio::Meter>>,
     pub webcam: Option<Arc<webcam::Feed>>,
     pub bus: EventSender,
     pub shutdown: tokio_util::sync::CancellationToken,
@@ -49,6 +50,7 @@ impl MonitorCtx {
         policy: Arc<Policy>,
     ) -> Self {
         Self {
+            audio: policy.enable_microphone.then(|| Arc::new(audio::Meter::default())),
             webcam: None,
             bus,
             shutdown,
@@ -84,14 +86,11 @@ pub trait Monitor: Send {
 
 /// Container holding all active running monitors, ensuring clean shutdown on drop
 pub struct ActiveMonitors {
+    pub audio: Option<Arc<audio::Meter>>,
     pub monitors: Vec<Box<dyn Monitor>>,
 }
 
 impl ActiveMonitors {
-    pub fn new(monitors: Vec<Box<dyn Monitor>>) -> Self {
-        Self { monitors }
-    }
-
     /// Stop all running monitors
     pub fn stop_all(&mut self) {
         for monitor in &mut self.monitors {
@@ -171,7 +170,7 @@ pub fn start_all_monitors(ctx: MonitorCtx) -> ActiveMonitors {
         }
     }
 
-    ActiveMonitors::new(started)
+    ActiveMonitors { monitors: started, audio: ctx.audio }
 }
 
 #[cfg(test)]

@@ -57,10 +57,6 @@ function Hud() {
   const [exitCode, setExitCode] = useState("");
   const [exitError, setExitError] = useState("");
   const [clockText, setClockText] = useState("");
-  const [microphone, setMicrophone] = useState(false);
-  useEffect(() => {
-    void invoke<{ microphone: boolean }>("webcam_policy").then(policy => setMicrophone(policy.microphone));
-  }, []);
   const [preview, setPreview] = useState<WebcamView | null>(null);
 
   const updatePreview = (visible: boolean | null) => {
@@ -188,7 +184,6 @@ function Hud() {
         {clockText && (
           <span className="font-mono font-bold text-emerald-400">{clockText}</span>
         )}
-        {microphone && <span className="text-emerald-300" title="Phiên thi có giám sát âm thanh">Micro</span>}
         {warningCount > 0 && (
           <span className="text-amber-400 font-medium">⚠ {warningCount} {vi.hud.warnings}</span>
         )}

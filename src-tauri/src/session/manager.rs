@@ -410,6 +410,11 @@ impl SessionManager {
             .map(|session| session.state)
     }
 
+    pub async fn audio_status(&self) -> Option<crate::monitors::audio::AudioStatus> {
+        let active = self.active.lock().await;
+        Some(active.as_ref()?.monitors.as_ref()?.audio.as_ref()?.status())
+    }
+
     pub async fn webcam_feed(&self) -> Option<Arc<Feed>> {
         self.active.lock().await.as_ref()?.webcam.clone()
     }

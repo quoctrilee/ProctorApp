@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import AudioMeter from "./AudioMeter";
 
 type Point = [number, number];
 type Detection = { rect: [number, number, number, number]; score: number };
@@ -147,7 +148,10 @@ export default function WebcamPreview() {
   }, []);
 
   return (
-    <aside className="fixed inset-0 flex flex-col justify-end overflow-hidden bg-slate-900 p-3 text-slate-100 select-none">
+    <aside className="fixed inset-0 flex flex-col overflow-y-auto bg-slate-900 p-3 text-slate-100 select-none">
+      <div className="mt-auto shrink-0">
+        <AudioMeter />
+      </div>
       <section className="space-y-2 text-xs tabular-nums" aria-label="Webcam và kết quả phân tích">
         <header className="flex items-center justify-between">
           <h1 className="font-semibold text-sm">Webcam</h1>
@@ -166,7 +170,7 @@ export default function WebcamPreview() {
             {!result ? "—" : result.objects_scanned ? `${result.objects.length} vật thể` : "Chưa quét"}
           </span>
         </div>
-        <div className="relative aspect-[4/3] overflow-hidden rounded-lg bg-slate-950 ring-1 ring-white/15">
+        <div className="relative aspect-[4/3] max-h-[max(100px,calc(100vh_-_202px))] overflow-hidden rounded-lg bg-slate-950 ring-1 ring-white/15">
           <canvas ref={canvas} className="absolute inset-0 h-full w-full" aria-label="Khung hình webcam có đánh dấu mặt và vật thể" />
           {!result && <p role="status" className="absolute inset-0 grid place-items-center p-4 text-center text-slate-300">{message}</p>}
         </div>

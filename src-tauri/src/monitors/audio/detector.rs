@@ -45,6 +45,7 @@ pub async fn run_detector(
     mut sample_rx: mpsc::Receiver<Vec<f32>>,
     bus: EventSender,
     cancel: CancellationToken,
+    meter: &super::Meter,
 ) -> Result<()> {
     // Load VAD model
     let mut vad = SileroVAD::load()?;
@@ -69,6 +70,7 @@ pub async fn run_detector(
         while samples.len() >= VAD_WINDOW_SAMPLES {
             let frame: Vec<_> = samples.drain(..VAD_WINDOW_SAMPLES).collect();
             let probability = vad.process_chunk(&frame)?;
+            meter.update(&frame, probability, probability >= SPEECH_THRESHOLD);
             history.extend(frame);
             history.drain(..history.len().saturating_sub(HISTORY));
             now += FRAME_MS;

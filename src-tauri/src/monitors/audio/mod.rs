@@ -3,6 +3,8 @@
 
 pub mod capture;
 pub mod detector;
+mod meter;
+pub use meter::{AudioStatus, Meter};
 pub mod vad;
 
 use crate::monitors::{Monitor, MonitorCtx, MonitorError};
@@ -47,6 +49,9 @@ impl Monitor for AudioMonitor {
             return Ok(()); // Already started
         }
 
+        let meter = ctx
+            .audio
+            .ok_or_else(|| MonitorError::Init("Missing audio meter".into()))?;
         let cancel = ctx.shutdown.child_token();
         self.cancel = Some(cancel.clone());
 
@@ -66,11 +71,13 @@ impl Monitor for AudioMonitor {
 
         // Start VAD processor task
         let handle = tokio::spawn(async move {
-            if let Err(e) = detector::run_detector(sample_rx, ctx.bus.clone(), cancel.clone()).await
+            if let Err(e) =
+                detector::run_detector(sample_rx, ctx.bus.clone(), cancel.clone(), &meter).await
             {
                 if cancel.is_cancelled() {
                     return;
                 }
+                meter.fail();
                 cancel.cancel();
                 let _ = ctx
                     .bus

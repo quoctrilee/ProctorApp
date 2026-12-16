@@ -110,6 +110,7 @@ pub fn run() {
             commands::webcam::webcam_open_settings,
             commands::webcam::webcam_view,
             commands::webcam::webcam_next,
+            commands::session::audio_status,
             commands::session::session_finish,
             commands::session::session_get_state,
             commands::session::session_get_snapshot,

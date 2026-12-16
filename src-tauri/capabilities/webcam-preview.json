@@ -3,5 +3,5 @@
   "identifier": "webcam-preview-capability",
   "description": "Only the local webcam preview may read the current frame.",
   "webviews": ["webcam-preview"],
-  "permissions": ["allow-webcam-next"]
+  "permissions": ["allow-webcam-next", "allow-audio-status"]
 }
