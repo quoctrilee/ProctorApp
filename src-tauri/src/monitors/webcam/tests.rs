@@ -4,14 +4,16 @@ use serde_json::{json, Value};
 use std::{fs, path::Path};
 
 #[test]
-fn bundled_runtime_opens_both_sessions_without_camera_or_inference() {
+fn bundled_runtime_supports_webcam_and_audio_together() {
     let exe = std::env::current_exe().unwrap();
     let assets = exe
         .ancestors()
         .find(|p| p.ends_with("debug") || p.ends_with("release"))
         .unwrap()
         .join("resources");
-    Engine::load(&assets).unwrap();
+    let _webcam = Engine::load(&assets).unwrap();
+    let mut audio = crate::monitors::audio::vad::SileroVAD::load().unwrap();
+    assert!(audio.process_chunk(&[0.; 512]).unwrap() < 0.5);
 }
 
 #[test]

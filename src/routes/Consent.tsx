@@ -13,27 +13,29 @@ function Consent() {
   const [error, setError] = useState("");
   const session = useAppStore((s) => s.session);
 
-  const [webcam, setWebcam] = useState<boolean | null>(null);
+  type Devices = { webcam: boolean; microphone: boolean };
+  const [devices, setDevices] = useState<Devices | null>(null);
+  const { webcam, microphone } = devices ?? {};
   useEffect(() => {
-    void invoke<boolean>("webcam_policy").then(setWebcam).catch(() => {
-      setError("Không đọc được yêu cầu webcam của phiên.");
+    void invoke<Devices>("webcam_policy").then(setDevices).catch(() => {
+      setError("Không đọc được yêu cầu giám sát của phiên.");
     });
   }, []);
 
   const handleAccept = async () => {
-    if (action || !session || webcam === null) return;
+    if (action || !session || !devices) return;
     setAction("accept");
     setAccessRequired(false);
     setError("");
     try {
-      await invoke("webcam_accept", { sessionId: session.sessionId, enabled: webcam });
+      await invoke("webcam_accept", { sessionId: session.sessionId, enabled: webcam, microphone });
       navigate("/preflight");
     } catch (err) {
       if (String(err).includes("WEBCAM_ACCESS_REQUIRED")) {
         setAccessRequired(true);
       } else {
-        setWebcam(await invoke<boolean>("webcam_policy").catch(() => null));
-        setError("Vui lòng kiểm tra lại yêu cầu webcam trước khi tiếp tục.");
+        setDevices(await invoke<Devices>("webcam_policy").catch(() => null));
+        setError("Vui lòng kiểm tra lại yêu cầu giám sát trước khi tiếp tục.");
       }
       setAction(null);
     }
@@ -82,11 +84,13 @@ function Consent() {
           </ul>
         </div>
 
-        {webcam !== null && (
+        {devices && (
           <section className="rounded-lg border border-blue-200 px-3 py-2 text-sm dark:border-blue-800">
             {webcam && <h2 className="mb-1 font-semibold">Webcam trong phiên thi</h2>}
             <p>{webcam ? vi.consent.webcamOn : vi.consent.webcamOff}</p>
-            {accessRequired && (
+            <h2 className="mt-2 font-semibold">Microphone</h2>
+            <p>{microphone ? vi.consent.microphoneOn : vi.consent.microphoneOff}</p>
+            {webcam && accessRequired && (
               <div role="alert" className="mt-2 text-red-700 dark:text-red-300">
                 <p>{vi.consent.webcamDenied}</p>
                 <button onClick={openCameraSettings} disabled={action !== null}
@@ -113,12 +117,12 @@ function Consent() {
           </button>
           <button
             onClick={handleAccept}
-            disabled={action !== null || !session || webcam === null}
+            disabled={action !== null || !session || !devices}
             className="flex-1 py-2 px-4 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium disabled:opacity-60"
           >
-            {webcam
-              ? (action === "accept" ? vi.consent.webcamPending : vi.consent.webcamAgree)
-              : vi.consent.agree}
+            {action === "accept" && webcam ? vi.consent.webcamPending
+              : microphone ? (webcam ? "Đồng ý cho phép webcam và micro" : "Đồng ý cho phép micro")
+              : webcam ? vi.consent.webcamAgree : vi.consent.agree}
           </button>
         </div>
       </div>

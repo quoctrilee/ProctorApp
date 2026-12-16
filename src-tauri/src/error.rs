@@ -23,8 +23,8 @@ pub enum AppError {
     #[error("Unauthorized")]
     Unauthorized,
 
-    #[error("Preflight failed: {0}")]
-    PreflightFailed(String),
+    #[error("Preflight failed ({0}): {1}")]
+    PreflightFailed(&'static str, String),
 
     #[error("Internal error: {0}")]
     Internal(String),
@@ -61,7 +61,7 @@ impl From<&AppError> for ErrorResponse {
                 _ => ("SERVER".to_string(), msg.clone()),
             },
             AppError::Unauthorized => ("UNAUTHORIZED".to_string(), "Phiên đã hết hiệu lực".into()),
-            AppError::PreflightFailed(msg) => ("PREFLIGHT_FAILED".to_string(), msg.clone()),
+            AppError::PreflightFailed(_, msg) => ("PREFLIGHT_FAILED".to_string(), msg.clone()),
             AppError::Internal(msg) => ("INTERNAL".to_string(), msg.clone()),
             AppError::Database(msg) => ("DATABASE".to_string(), msg.clone()),
             AppError::WrongCode => ("WRONG_CODE".to_string(), "Mã thoát khẩn cấp không đúng".into()),

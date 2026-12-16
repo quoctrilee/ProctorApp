@@ -67,9 +67,9 @@ pub async fn perform_start(app_handle: &tauri::AppHandle, session_id: &str) -> R
             let _ = app_handle.emit_to("main", "webcam-access-revoked", ());
             return Err(message);
         }
-        Err(crate::error::AppError::PreflightFailed(message)) => {
-            let _ = app_handle.emit_to("main", "preflight-process-blocked", &message);
-            return Err(map_err(crate::error::AppError::PreflightFailed(message)));
+        Err(crate::error::AppError::PreflightFailed(id, message)) => {
+            let _ = app_handle.emit_to("main", "preflight-check-failed", serde_json::json!({"id": id, "message": message}));
+            return Err(map_err(crate::error::AppError::PreflightFailed(id, message)));
         }
         Err(error) => {
             if state.session_manager.get_state().await != Some(crate::session::state::SessionState::InProgress) {

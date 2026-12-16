@@ -7,7 +7,10 @@ use ts_rs::TS;
 #[ts(export, export_to = "../../src/bindings/")]
 pub enum Severity {
     Info,
+    Low,
+    Medium,
     Warning,
+    High,
     Critical,
 }
 
@@ -19,6 +22,7 @@ pub enum EventSource {
     App,
     Webview,
     Os,
+    Audio,
 }
 
 /// A raw event from a producer (monitor, bridge, session manager)

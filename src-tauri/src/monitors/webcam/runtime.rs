@@ -108,7 +108,7 @@ impl Engine {
         ] {
             ensure!(labels[id].name == name);
         }
-        let env = ort::init_from(resources.join("webcam/onnxruntime.dll"))?.build()?;
+        let env = crate::monitors::onnx_environment(resources)?;
         Ok(Self {
             pose: load_session(&env, &root, &spec.models.pose6, "pose6.onnx", 17)?,
             objects: load_session(&env, &root, &spec.models.objects, "objects.onnx", 84)?,

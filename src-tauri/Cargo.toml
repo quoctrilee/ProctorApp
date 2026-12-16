@@ -40,6 +40,9 @@ hex = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 arc-swap = "1"
 dirs-next = "2"
+cpal = "0.15"
+rubato = "5.1"
+hound = "3.5"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

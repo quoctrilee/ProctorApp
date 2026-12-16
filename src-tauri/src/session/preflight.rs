@@ -26,6 +26,16 @@ impl PreflightReport {
     }
 }
 
+fn microphone_check(enabled: bool, probe: impl FnOnce() -> Result<(), String>) -> (bool, Option<String>) {
+    if !enabled {
+        return (true, Some("Phiên này không yêu cầu micro.".into()));
+    }
+    match probe() {
+        Ok(()) => (true, Some("Đã nhận dữ liệu âm thanh.".into())),
+        Err(message) => (false, Some(message)),
+    }
+}
+
 /// Run the checks required before accepting a start command.
 pub fn run_preflight(
     policy: &super::policy::Policy,
@@ -33,6 +43,7 @@ pub fn run_preflight(
     on_progress: impl Fn(&str, bool, Option<&str>),
 ) -> PreflightReport {
     let checks = [
+        ("microphone_present", microphone_check(policy.enable_microphone, crate::monitors::audio::check_microphone)),
         ("server_reachable", match server_time {
             Some(_) => (true, None),
             None => (false, Some("Không kết nối được với máy chủ thi".into())),
@@ -158,6 +169,18 @@ pub(super) fn check_blocked_processes(policy: &super::policy::Policy) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_probe_only_runs_when_required() {
+        assert!(microphone_check(false, || panic!()).0);
+        assert!(microphone_check(true, || Ok(())).0);
+        let (passed, message) = microphone_check(true, || Err("denied".into()));
+        let report = PreflightReport::new(vec![CheckResult {
+            id: "microphone_present".into(), passed, message,
+        }]);
+        assert!(!report.all_passed);
+        assert_eq!(report.checks[0].message.as_deref(), Some("denied"));
+    }
 
     #[test]
     fn preflight_rejects_a_running_process_from_the_policy() {

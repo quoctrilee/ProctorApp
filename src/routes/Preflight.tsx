@@ -18,6 +18,7 @@ interface PreflightReport {
 const checkLabels: Record<string, string> = {
   server_reachable: "Kết nối máy chủ",
   webview2_runtime: "Microsoft Edge WebView2",
+  microphone_present: vi.preflight.checks.microphone_present,
   webcam_permission: "Quyền truy cập webcam",
   os_version: vi.preflight.checks.os_supported,
   single_monitor: vi.preflight.checks.single_display,
@@ -64,11 +65,11 @@ function Preflight() {
     const revoked = listen("webcam-access-revoked", () => {
       navigate("/consent", { replace: true, state: { accessRequired: true } });
     });
-    const subscription = listen<string>("preflight-process-blocked", ({ payload }) => {
+    const subscription = listen<Pick<CheckResult, "id" | "message">>("preflight-check-failed", ({ payload }) => {
       setReport((current) => current && ({
         all_passed: false,
-        checks: current.checks.map((check) => check.id === "blocked_processes"
-          ? { ...check, passed: false, message: payload }
+        checks: current.checks.map((check) => check.id === payload.id
+          ? { ...check, passed: false, message: payload.message }
           : check),
       }));
     });
@@ -95,8 +96,8 @@ function Preflight() {
   };
 
   return (
-    <div className="flex-1 flex items-center justify-center p-8">
-      <div className="w-full max-w-md space-y-6">
+    <div className="flex-1 overflow-y-auto p-4">
+      <div className="mx-auto w-full max-w-lg space-y-4">
         <h1 className="text-2xl font-bold text-center">{vi.preflight.title}</h1>
 
         {loading && (
@@ -130,7 +131,7 @@ function Preflight() {
             {report.checks.map((check) => (
               <div
                 key={check.id}
-                className={`flex items-center justify-between p-3 rounded-lg ${
+                className={`flex items-center justify-between gap-3 px-3 py-2 rounded-lg ${
                   check.passed
                     ? "bg-green-50 dark:bg-green-900/20"
                     : "bg-red-50 dark:bg-red-900/20"
@@ -144,7 +145,7 @@ function Preflight() {
                     <span className="text-xs text-gray-500">{check.message}</span>
                   )}
                   <span
-                    className={`text-xs font-bold ${
+                    className={`shrink-0 text-xs font-bold ${
                       check.passed ? "text-green-600" : "text-red-600"
                     }`}
                   >

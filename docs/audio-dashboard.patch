@@ -1,0 +1,69 @@
+--- a/backend/src/routes/tauriRoute.js
++++ b/backend/src/routes/tauriRoute.js
+@@ -31,7 +31,7 @@
+ const interval = 5000
+ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+ const hash = /^[0-9a-f]{64}$/
+-const counts = { info: 0, warning: 0, critical: 0 }
++const counts = { info: 0, warning: 0, critical: 0, low: 0, medium: 0, high: 0 }
+ const digest = (token) => createHash('sha256').update(token).digest('hex')
+ const hex = () => randomBytes(32).toString('hex')
+ const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+@@ -99,7 +99,7 @@
+         id: randomUUID(), room_id: room.id, student_id: student_id.trim(), student_name: student_name.trim(),
+         machine_id: device.machine_id, token_hash: digest(token), chain_seed: seed, last_hash: seed,
+         last_seen: new Date(), messages: [], event_counts: counts,
+-        policy: { allowed_origins: [new URL(room.exam_url).origin] },
++        policy: { enable_microphone: true, allowed_origins: [new URL(room.exam_url).origin] },
+       }, { transaction })
+     }
+     return {
+@@ -140,7 +140,7 @@
+ 
+ function validEvent(event) {
+   return object(event) && uuid.test(event.id) && number(event.seq) && event.seq > 0 &&
+-    string(event.type, 64) && ['app', 'webview', 'os'].includes(event.source) &&
++    string(event.type, 64) && ['app', 'webview', 'os', 'audio'].includes(event.source) &&
+     Object.hasOwn(counts, event.severity) && number(event.ts) && number(event.mono_ms) &&
+     object(event.payload) && hash.test(event.hash) && hash.test(event.prev_hash)
+ }
+@@ -155,7 +155,7 @@
+     let lastHash = session.last_hash
+     const acked = []
+     const inserts = []
+-    const eventCounts = { ...session.event_counts }
++    const eventCounts = { ...counts, ...session.event_counts }
+     for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
+       if (event.seq <= lastSeq) {
+         const recorded = inserts.find((item) => item.seq === event.seq) ??
+--- a/frontend/src/components/dashboard/TauriSessions.tsx
++++ b/frontend/src/components/dashboard/TauriSessions.tsx
+@@ -10,7 +10,7 @@
+   JOINED: 'Đã tham gia', READY: 'Sẵn sàng', IN_PROGRESS: 'Đang thi',
+   FINISHING: 'Đang kết thúc', FINISHED: 'Đã kết thúc',
+ }
+-const severity = { info: 'Thông tin', warning: 'Cảnh báo', critical: 'Nghiêm trọng' }
++const severity = { low: 'Thấp', medium: 'Trung bình', high: 'Cao', info: 'Thông tin', warning: 'Cảnh báo', critical: 'Nghiêm trọng' }
+ 
+ interface Session {
+   id: string
+@@ -38,6 +38,8 @@
+ function eventName(event: SessionEvent) {
+   const combo = event.payload.combo
+   switch (event.type) {
++    case 'AUDIO_SPEECH_DETECTED':
++      return 'Phát hiện tiếng nói'
+     case 'SHORTCUT_BLOCKED':
+     case 'KEY_BLOCKED':
+       return typeof combo === 'string' ? `Chặn phím tắt (${combo})` : 'Chặn phím tắt'
+@@ -299,8 +301,8 @@
+                     <td className="px-3">{states[item.state]}</td>
+                     <td className="px-3">{finished ? (item.ended_at ? new Date(item.ended_at).toLocaleString('vi-VN') : '—') :
+                       item.connection_status === 'ONLINE' ? 'Trực tuyến' : 'Ngoại tuyến'}</td>
+-                    <td className="px-3 tabular-nums">{item.event_counts.warning}</td>
+-                    <td className="px-3 tabular-nums">{item.event_counts.critical}</td>
++                    <td className="px-3 tabular-nums">{item.event_counts.warning + (item.event_counts.low ?? 0) + (item.event_counts.medium ?? 0)}</td>
++                    <td className="px-3 tabular-nums">{item.event_counts.critical + (item.event_counts.high ?? 0)}</td>
+                     <td className="px-3">
+                       <Button size="sm" variant="ghost" aria-expanded={selected === item.id}
+                         aria-label={`Nhật ký của ${item.student_name}`}

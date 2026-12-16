@@ -7,6 +7,9 @@ pub struct Policy {
     /// Exams use local webcam analysis unless disabled. Consent is per session.
     #[serde(default = "webcam_default")]
     pub webcam_enabled: bool,
+    /// Whether microphone audio monitoring is enabled
+    #[serde(default)]
+    pub enable_microphone: bool,
     /// Whether lockdown keyboard hook is active
     pub lock_keyboard: bool,
     /// Whether clipboard is cleared on session start
@@ -43,6 +46,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             webcam_enabled: webcam_default(),
+            enable_microphone: false,
             lock_keyboard: true,
             clear_clipboard: true,
             block_processes: true,
@@ -72,6 +76,11 @@ impl Policy {
                 .map_or(default.webcam_enabled, |flag| flag.as_bool().unwrap_or(false)),
         };
 
+        let enable_microphone = match value["monitoring"].get("audio") {
+            Some(audio) => audio["enabled"].as_bool().unwrap_or(false),
+            None => value["enable_microphone"].as_bool().unwrap_or(false),
+        };
+
         // Detect format: nested if it has "enforcement" or "navigation" key
         let is_nested = value.get("enforcement").is_some() || value.get("navigation").is_some();
 
@@ -92,8 +101,10 @@ impl Policy {
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_lowercase())).collect())
                 .unwrap_or_default();
 
+
             Self {
                 webcam_enabled,
+                enable_microphone,
                 lock_keyboard: enforcement["block_shortcuts"].as_bool().unwrap_or(default.lock_keyboard),
                 clear_clipboard: enforcement["block_clipboard_in_exam"].as_bool().unwrap_or(default.clear_clipboard),
                 block_processes: monitoring["process"]["enabled"].as_bool().unwrap_or(default.block_processes),
@@ -114,6 +125,7 @@ impl Policy {
             // Flat format
             Self {
                 webcam_enabled,
+                enable_microphone,
                 lock_keyboard: value["lock_keyboard"].as_bool().unwrap_or(default.lock_keyboard),
                 clear_clipboard: value["clear_clipboard"].as_bool().unwrap_or(default.clear_clipboard),
                 block_processes: value["block_processes"].as_bool().unwrap_or(default.block_processes),

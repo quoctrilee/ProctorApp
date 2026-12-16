@@ -1,6 +1,7 @@
 // OS Monitors - M6 implementation
-// Submodules: focus, process, display, clipboard, power_session
+// Submodules: focus, process, display, clipboard, power_session, webcam, audio
 
+pub mod audio;
 pub mod clipboard;
 pub mod display;
 pub mod focus;
@@ -12,6 +13,20 @@ use std::sync::Arc;
 use crate::events::model::{EventSource, RawEvent, Severity};
 use crate::events::pipeline::now_ms;
 use crate::session::policy::Policy;
+
+/// ort permits one environment per process, even after the last session drops.
+/// Keep it alive between preflight, retries and concurrent exam monitors.
+fn onnx_environment(resources: &std::path::Path) -> anyhow::Result<ort::environment::Environment> {
+    use std::sync::Mutex;
+    static ENV: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
+    let mut shared = ENV.lock().map_err(|_| anyhow::anyhow!("ONNX initialization failed"))?;
+    if let Some(env) = shared.as_ref() {
+        return Ok(env.clone());
+    }
+    let env = ort::init_from(resources.join("webcam/onnxruntime.dll"))?.build()?;
+    *shared = Some(env.clone());
+    Ok(env)
+}
 
 /// Sender type for the event bus channel
 pub type EventSender = tokio::sync::mpsc::Sender<RawEvent>;
@@ -121,6 +136,11 @@ pub fn start_all_monitors(ctx: MonitorCtx) -> ActiveMonitors {
     }
     if let Some(feed) = &ctx.webcam {
         monitor_list.push(Box::new(webcam::WebcamMonitor::new(feed.clone())));
+    }
+
+    // Add audio monitor if microphone is enabled
+    if ctx.policy.enable_microphone {
+        monitor_list.push(Box::new(audio::AudioMonitor::new()));
     }
 
     let mut started: Vec<Box<dyn Monitor>> = Vec::new();

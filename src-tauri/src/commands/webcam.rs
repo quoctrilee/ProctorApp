@@ -66,8 +66,9 @@ pub(super) async fn camera_access(app: &AppHandle, allow_prompt: bool) -> AppRes
 }
 
 #[tauri::command]
-pub async fn webcam_policy(state: State<'_, AppState>) -> Result<bool, String> {
-    Ok(state.session_manager.get_policy().await.webcam_enabled)
+pub async fn webcam_policy(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let policy = state.session_manager.get_policy().await;
+    Ok(serde_json::json!({"webcam":policy.webcam_enabled,"microphone":policy.enable_microphone}))
 }
 
 #[tauri::command]
@@ -76,10 +77,11 @@ pub async fn webcam_accept(
     state: State<'_, AppState>,
     session_id: String,
     enabled: bool,
+    microphone: bool,
 ) -> Result<(), String> {
     state
         .session_manager
-        .accept_webcam_policy(&session_id, enabled, camera_access(&app, true))
+        .accept_webcam_policy(&session_id, enabled, microphone, camera_access(&app, true))
         .await
         .map_err(|e| e.to_string())
 }

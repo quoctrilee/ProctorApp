@@ -1,0 +1,9 @@
+# Ignore model files (too large for git)
+*.onnx
+*.pt
+*.pth
+*.bin
+
+# Keep README
+!README.md
+!models/silero_vad.onnx

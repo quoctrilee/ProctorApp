@@ -3,4 +3,4 @@
 /**
  * Severity levels for events
  */
-export type Severity = "info" | "warning" | "critical";
+export type Severity = "info" | "low" | "medium" | "warning" | "high" | "critical";

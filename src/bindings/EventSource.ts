@@ -3,4 +3,4 @@
 /**
  * Event source
  */
-export type EventSource = "app" | "webview" | "os";
+export type EventSource = "app" | "webview" | "os" | "audio";

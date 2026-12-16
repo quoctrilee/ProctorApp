@@ -57,7 +57,8 @@ function Recovery() {
         endsAt: session.ends_at_ms || null,
         startedAt: null,
       });
-      navigate(await invoke<boolean>("webcam_policy") ? "/consent" : "/preflight");
+      const devices = await invoke<{ webcam: boolean; microphone: boolean }>("webcam_policy");
+      navigate(devices.webcam || devices.microphone ? "/consent" : "/preflight");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
