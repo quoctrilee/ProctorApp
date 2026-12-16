@@ -2,9 +2,21 @@
 node_modules/
 .pnpm-store/
 
-# Local frontend/backend projects
-/frontend/
-/backend/
+# Local exam evidence
+/backend/screenshots/
+/backend/recordings/
+/backend/uploads/
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+
+# Local exports from before frontend and backend were versioned here
+/docs/Dashboard_UI_v1.3.patch
+/docs/Exam_Risk_Score_v1.3_dashboard.patch
+/docs/Exam_Risk_Score_v1.4.patch
+/docs/Monitoring_Policy.patch
 
 # Build outputs
 dist/
@@ -33,8 +45,8 @@ pnpm-debug.log*
 
 # Environment
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Test coverage
 coverage/

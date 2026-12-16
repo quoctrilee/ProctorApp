@@ -44,6 +44,12 @@ impl FrameResult {
         self.face_count
     }
 
+    pub(super) fn risk_signals(&self) -> [bool; 5] {
+        let count = |class| self.objects.iter().filter(|o| o.class_id == class).count();
+        let people = count(0);
+        [self.has_phone(), people >= 2, count(63) > 0, count(73) > 0, people == 0]
+    }
+
     pub fn has_phone(&self) -> bool {
         self.objects_scanned && self.objects.iter().any(|object| object.class_id == 67)
     }

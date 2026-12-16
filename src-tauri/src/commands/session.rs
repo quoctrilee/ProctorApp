@@ -61,7 +61,7 @@ pub async fn perform_start(app_handle: &tauri::AppHandle, session_id: &str) -> R
             let hwnd = handle.window.hwnd().map_err(|error| {
                 crate::error::AppError::Internal(error.to_string())
             })?;
-            Ok((hwnd.0 as isize, policy.lock_keyboard, events))
+            Ok((hwnd.0 as isize, policy.clone(), events))
         }
         #[cfg(not(windows))]
         Ok(())
@@ -88,7 +88,7 @@ pub async fn perform_start(app_handle: &tauri::AppHandle, session_id: &str) -> R
         }
     };
     #[cfg(windows)]
-    lockdown.engage(window.0, window.1, app_handle.clone(), window.2);
+    lockdown.engage(window.0, &window.1, app_handle.clone(), window.2);
 
     if let Some(deadline) = deadline {
         let app = app_handle.clone();

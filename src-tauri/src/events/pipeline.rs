@@ -40,7 +40,8 @@ impl EventPipeline {
         let (tx, mut rx) = mpsc::channel::<PipelineCmd>(1024);
 
         let throttle = Throttle::default_window();
-        let _session_start = std::time::Instant::now();
+        let session_start = std::time::Instant::now();
+        let epoch = Uuid::now_v7().to_string();
 
         tokio::spawn(async move {
             let mut seq = initial_seq;
@@ -58,6 +59,14 @@ impl EventPipeline {
                             continue;
                         }
 
+                        // Bind monotonic time to the existing hashed payload, including the
+                        // pipeline epoch so a restart cannot extend an open episode.
+                        raw.mono_ms = session_start.elapsed().as_millis() as u64;
+                        if let Some(payload) = raw.payload.as_object_mut() {
+                            payload.insert("_clock".into(), serde_json::json!({
+                                "epoch": epoch, "ms": raw.mono_ms,
+                            }));
+                        }
                         // 2. Assign id, seq, prev_hash, compute hash
                         seq += 1;
                         let id = Uuid::now_v7().to_string();

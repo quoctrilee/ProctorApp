@@ -9,6 +9,7 @@ use super::protocol::{SyncConnection, SyncStatus};
 use crate::{app_state::AppState, error::{AppError, AppResult}, store::outbox};
 
 pub struct SyncService {
+    pub evidence_stop: CancellationToken,
     stop: CancellationToken,
     task: Option<tauri::async_runtime::JoinHandle<()>>,
     status: watch::Receiver<SyncStatus>,
@@ -23,7 +24,7 @@ impl SyncService {
             last_ack_at: None,
             last_error: None,
         });
-        Self { stop: CancellationToken::new(), task: None, status, status_tx }
+        Self { evidence_stop: CancellationToken::new(), stop: CancellationToken::new(), task: None, status, status_tx }
     }
 
     pub fn current_status(&self) -> SyncStatus {
@@ -51,6 +52,7 @@ impl SyncService {
         app: tauri::AppHandle,
         interval_ms: u64,
     ) {
+        self.evidence_stop = http.evidence_stop.clone();
         let stop = self.stop.clone();
         let status_tx = self.status_tx.clone();
         self.task = Some(tauri::async_runtime::spawn(async move {

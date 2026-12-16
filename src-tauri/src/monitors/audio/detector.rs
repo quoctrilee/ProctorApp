@@ -25,12 +25,9 @@ const MIN_SPEECH_DURATION_MS: u64 = 3000; // 3 seconds continuous speech
 const SLIDING_WINDOW_MS: u64 = 30000; // 30 seconds sliding window
 const SLIDING_WINDOW_SPEECH_THRESHOLD_MS: u64 = 5000; // 5 seconds in 30s window
 
-// Merging and cooldown
-const COOLDOWN_MS: u64 = 10000; // 10 seconds cooldown between violations
-
-// Audio clip settings
-const PRE_ROLL_MS: u64 = 1000; // 1 second before speech
-const POST_ROLL_MS: u64 = 1000; // 1 second after speech
+const SILENCE_MS: u64 = 5000;
+const PRE_ROLL_MS: u64 = 2000;
+const MAX_CLIPS: usize = 10;
 
 /// Speech segment detected by VAD
 #[derive(Debug, Clone)]
@@ -46,6 +43,7 @@ pub async fn run_detector(
     bus: EventSender,
     cancel: CancellationToken,
     meter: &super::Meter,
+    evidence_stop: CancellationToken,
 ) -> Result<()> {
     // Load VAD model
     let mut vad = SileroVAD::load()?;
@@ -53,13 +51,12 @@ pub async fn run_detector(
     let mut samples = VecDeque::new();
     let mut history = VecDeque::<f32>::new();
     let mut segments = VecDeque::<SpeechSegment>::new();
-    let mut last_violation = None;
-    let mut pending: Option<u64> = None;
+    let mut active: Option<(String, u64, u64)> = None;
+    let mut clips = 0;
     let mut now = 0u64;
     const FRAME_MS: u64 = VAD_WINDOW_SAMPLES as u64 * 1000 / SAMPLE_RATE as u64;
-    const HISTORY: usize = ((SLIDING_WINDOW_MS + PRE_ROLL_MS + POST_ROLL_MS + FRAME_MS)
-        * SAMPLE_RATE as u64
-        / 1000) as usize;
+    const HISTORY: usize =
+        ((SLIDING_WINDOW_MS + PRE_ROLL_MS + FRAME_MS) * SAMPLE_RATE as u64 / 1000) as usize;
 
     loop {
         let chunk = tokio::select! {
@@ -74,10 +71,25 @@ pub async fn run_detector(
             history.extend(frame);
             history.drain(..history.len().saturating_sub(HISTORY));
             now += FRAME_MS;
-            while segments.front().is_some_and(|s| {
-                pending.is_none() && s.end_ms <= now.saturating_sub(SLIDING_WINDOW_MS)
-            }) {
+            while segments
+                .front()
+                .is_some_and(|s| s.end_ms <= now.saturating_sub(SLIDING_WINDOW_MS))
+            {
                 segments.pop_front();
+            }
+            if let Some((id, duration, last)) = &mut active {
+                if probability >= SPEECH_THRESHOLD {
+                    *last = now;
+                    let before = *duration;
+                    *duration += FRAME_MS;
+                    if (before <= 5000 && *duration > 5000) || before / 10000 != *duration / 10000 {
+                        update_duration(&bus, id, *duration).await?;
+                    }
+                } else if now - *last >= SILENCE_MS {
+                    update_duration(&bus, id, *duration).await?;
+                    active = None;
+                }
+                continue;
             }
             if probability >= SPEECH_THRESHOLD {
                 if let Some(seg) = segments.back_mut().filter(|s| s.end_ms == now - FRAME_MS) {
@@ -90,15 +102,12 @@ pub async fn run_detector(
                         max_confidence: probability,
                     });
                 }
-                if pending.is_none() && should_trigger_violation(&segments, now, last_violation) {
-                    pending = Some(now + POST_ROLL_MS);
-                }
             }
-            if pending.is_some_and(|deadline| now >= deadline) {
+            if should_trigger_violation(&segments, now) {
                 let mut segment = segments.back().unwrap().clone();
                 let mut duration = segment.end_ms - segment.start_ms;
-                if duration < MIN_SPEECH_DURATION_MS || segment.start_ms >= now - POST_ROLL_MS {
-                    let cutoff = now.saturating_sub(SLIDING_WINDOW_MS + POST_ROLL_MS);
+                if duration < MIN_SPEECH_DURATION_MS {
+                    let cutoff = now.saturating_sub(SLIDING_WINDOW_MS);
                     segment.start_ms = segments.front().unwrap().start_ms.max(cutoff);
                     duration = segments
                         .iter()
@@ -107,13 +116,25 @@ pub async fn run_detector(
                     segment.max_confidence =
                         segments.iter().map(|s| s.max_confidence).fold(0., f32::max);
                 }
-                let start = segment.start_ms.saturating_sub(PRE_ROLL_MS);
+                let start = segment
+                    .start_ms
+                    .saturating_sub(PRE_ROLL_MS)
+                    .max(now.saturating_sub(30000));
                 let len = ((now - start) * SAMPLE_RATE as u64 / 1000) as usize;
                 let offset = history.len().saturating_sub(len);
                 let clip = &history.make_contiguous()[offset..];
-                generate_violation_event(&bus, &segment, duration, clip, start, now).await?;
-                last_violation = Some(now);
-                pending = None;
+                let status = if evidence_stop.is_cancelled() {
+                    "stopped_at_red"
+                } else if clips >= MAX_CLIPS {
+                    "limit"
+                } else {
+                    clips += 1;
+                    "local"
+                };
+                let id =
+                    generate_violation_event(&bus, &segment, duration, clip, start, now, status)
+                        .await?;
+                active = Some((id, duration, now));
                 segments.clear();
             }
         }
@@ -123,16 +144,7 @@ pub async fn run_detector(
 }
 
 /// Check if violation conditions are met
-fn should_trigger_violation(
-    segments: &VecDeque<SpeechSegment>,
-    current_ms: u64,
-    last_violation_ms: Option<u64>,
-) -> bool {
-    // Cooldown check
-    if last_violation_ms.is_some_and(|last| current_ms.saturating_sub(last) < COOLDOWN_MS) {
-        return false;
-    }
-
+fn should_trigger_violation(segments: &VecDeque<SpeechSegment>, current_ms: u64) -> bool {
     // Calculate total speech in sliding window
     let window_start = current_ms.saturating_sub(SLIDING_WINDOW_MS);
     let total_speech_ms: u64 = segments
@@ -148,6 +160,18 @@ fn should_trigger_violation(
         })
 }
 
+async fn update_duration(bus: &EventSender, id: &str, duration: u64) -> Result<()> {
+    bus.send(RawEvent::new(
+        "AUDIO_SPEECH_UPDATED",
+        EventSource::Audio,
+        Severity::Info,
+        json!({"clip_id":id,"duration_ms":duration}),
+        None,
+    ))
+    .await
+    .context("Cannot update speech duration")
+}
+
 /// Generate violation event with audio clip
 async fn generate_violation_event(
     bus: &EventSender,
@@ -156,18 +180,17 @@ async fn generate_violation_event(
     audio_data: &[f32],
     recording_start_ms: u64,
     current_ms: u64,
-) -> Result<()> {
+    status: &str,
+) -> Result<String> {
     let clip_id = format!("c_{}", Uuid::now_v7().simple());
-
-    // Save audio clip
-    let clip_path = save_audio_clip(&clip_id, audio_data)?;
-
-    // Calculate SHA256 of the clip
-    let clip_sha256 = {
-        let clip_data = std::fs::read(&clip_path)?;
-        let mut hasher = Sha256::new();
-        hasher.update(&clip_data);
-        hex::encode(hasher.finalize())
+    // A local disk error must never stop VAD or suppress the event.
+    let file = if status == "local" {
+        save_audio_clip(&clip_id, audio_data).ok().and_then(|path| {
+            let digest = hex::encode(Sha256::digest(std::fs::read(&path).ok()?));
+            Some((path.file_name()?.to_string_lossy().into_owned(), digest))
+        })
+    } else {
+        None
     };
 
     // Determine severity based on duration
@@ -194,15 +217,16 @@ async fn generate_violation_event(
             "start_ms": segment.start_ms,
             "end_ms": segment.end_ms,
             "duration_ms": duration_ms,
-            "confidence": segment.max_confidence,
+            "confidence_permille": (segment.max_confidence * 1000.).round() as u32,
             "reasons": reasons,
             "model": {
                 "vad": "silero-v5",
                 "threshold": SPEECH_THRESHOLD,
             },
-            "clip_sha256": clip_sha256,
+            "clip_sha256": file.as_ref().map(|f| &f.1),
+            "evidence_status": if status == "local" && file.is_none() { "failed" } else { status },
             "clip_range_ms": [recording_start_ms, current_ms],
-            "clip_path": clip_path.file_name().unwrap().to_string_lossy(),
+            "clip_path": file.as_ref().map(|f| &f.0),
         }),
         throttle_key: Some(format!("audio_speech_{}", segment.start_ms)),
     };
@@ -216,7 +240,7 @@ async fn generate_violation_event(
         segment.max_confidence
     );
 
-    Ok(())
+    Ok(clip_id)
 }
 
 /// Save audio clip to disk
@@ -264,26 +288,14 @@ mod tests {
         assert!(should_trigger_violation(
             &VecDeque::from([segment(1_000, 4_000)]),
             4_000,
-            None,
         ));
         assert!(should_trigger_violation(
             &VecDeque::from([segment(1_000, 3_000), segment(8_000, 11_000)]),
             11_000,
-            None,
         ));
         assert!(!should_trigger_violation(
             &VecDeque::from([segment(1_000, 3_000), segment(8_000, 10_000)]),
             10_000,
-            None,
-        ));
-    }
-
-    #[test]
-    fn violation_respects_cooldown() {
-        assert!(!should_trigger_violation(
-            &VecDeque::from([segment(10_000, 13_000)]),
-            13_000,
-            Some(5_000),
         ));
     }
 }

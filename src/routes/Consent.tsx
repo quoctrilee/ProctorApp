@@ -13,7 +13,7 @@ function Consent() {
   const [error, setError] = useState("");
   const session = useAppStore((s) => s.session);
 
-  type Devices = { webcam: boolean; microphone: boolean };
+  type Devices = Record<'webcam' | 'microphone' | 'usb' | 'display' | 'processes' | 'keyboard' | 'clipboard' | 'clock' | 'vm' | 'capture', boolean>;
   const [devices, setDevices] = useState<Devices | null>(null);
   const { webcam, microphone } = devices ?? {};
   useEffect(() => {
@@ -64,8 +64,8 @@ function Consent() {
   };
 
   return (
-    <div className="flex-1 flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl space-y-3">
+    <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="mx-auto w-full max-w-2xl space-y-3">
         <h1 className="text-2xl font-bold text-center">{vi.consent.title}</h1>
 
         {session && (
@@ -78,6 +78,14 @@ function Consent() {
         <div className="space-y-1">
           <p className="font-medium">{vi.consent.whatWeCollect}:</p>
           <ul className="list-disc list-inside space-y-1 text-sm text-gray-700 dark:text-gray-300">
+            {devices?.keyboard && <li>Khóa phím tắt hệ thống</li>}
+            {devices?.clipboard && <li>Xóa và giám sát thay đổi bộ nhớ tạm, chặn sao chép và dán</li>}
+            {devices?.processes && <li>Kiểm tra tiến trình bị cấm</li>}
+            {devices?.display && <li>Kiểm tra số màn hình đang kết nối</li>}
+            {devices?.usb && <li>Ghi nhận kết nối USB</li>}
+            {devices?.clock && <li>Kiểm tra và ghi nhận thay đổi giờ hệ thống</li>}
+            {devices?.vm && <li>Kiểm tra máy ảo</li>}
+            {devices?.capture && <li>Hạn chế chụp cửa sổ thi</li>}
             {vi.consent.items.map((item, i) => (
               <li key={i}>{item}</li>
             ))}

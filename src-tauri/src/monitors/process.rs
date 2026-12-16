@@ -116,6 +116,7 @@ impl Monitor for ProcessMonitor {
             // Missed tick behavior: skip to avoid burst polling
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+            let mut poll = 0;
             // Currently detected blacklisted processes: { exe_name -> pid }
             let mut active_detections: HashMap<String, u32> = HashMap::new();
 
@@ -135,8 +136,15 @@ impl Monitor for ProcessMonitor {
                             }
                         };
 
+                        poll = (poll + 1) % 3;
                         // 1. Detect newly matching blacklisted processes
                         for (proc_name, pid) in &current_processes {
+                            if !dev_mode && poll == 0 && active_detections.contains_key(proc_name) {
+                                let _ = bus.try_send(RawEvent::new(
+                                    "process.active", EventSource::Os, Severity::Info,
+                                    serde_json::json!({"process":proc_name,"pid":pid}), None,
+                                ));
+                            }
                             if blacklist.contains(proc_name) && !active_detections.contains_key(proc_name) {
                                 active_detections.insert(proc_name.clone(), *pid);
 
@@ -181,6 +189,12 @@ impl Monitor for ProcessMonitor {
 
                         for proc_name in exited {
                             if let Some(pid) = active_detections.remove(&proc_name) {
+                                if !dev_mode {
+                                    let _ = bus.try_send(RawEvent::new(
+                                        "process.exited", EventSource::Os, Severity::Info,
+                                        serde_json::json!({"process":proc_name,"pid":pid}), None,
+                                    ));
+                                }
                                 tracing::info!(
                                     process = proc_name.as_str(),
                                     pid = pid,

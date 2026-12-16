@@ -4,6 +4,7 @@ use crate::events::model::Event;
 use crate::error::{AppError, AppResult};
 
 pub struct HttpFallback {
+    pub evidence_stop: tokio_util::sync::CancellationToken,
     client: Client,
     base_url: String,
     token: String,
@@ -21,6 +22,7 @@ pub struct DashboardMessage {
 pub struct HeartbeatReply {
     #[serde(default)]
     pub start: bool,
+    pub capture_evidence: Option<bool>,
     pub end: bool,
     pub messages: Vec<DashboardMessage>,
     pub policy: Option<serde_json::Value>,
@@ -28,7 +30,7 @@ pub struct HeartbeatReply {
 
 impl HttpFallback {
     pub fn new(client: Client, base_url: String, token: String, session_id: String) -> Self {
-        Self { client, base_url, token, session_id }
+        Self { client, base_url, token, session_id, evidence_stop: Default::default() }
     }
 
     pub async fn heartbeat(&self, state: &str, acked_messages: &[String]) -> AppResult<HeartbeatReply> {
@@ -38,7 +40,11 @@ impl HttpFallback {
             .json(&serde_json::json!({ "state": state, "acked_messages": acked_messages }))
             .send().await?
             .error_for_status()?;
-        Ok(response.json().await?)
+        let reply: HeartbeatReply = response.json().await?;
+        if reply.capture_evidence == Some(false) {
+            self.evidence_stop.cancel();
+        }
+        Ok(reply)
     }
 
     /// Send a batch of events via HTTP POST
@@ -97,6 +103,9 @@ impl HttpFallback {
 
         let json: serde_json::Value = resp.json().await
             .map_err(|e| AppError::Network(e.to_string()))?;
+        if json["capture_evidence"] == false {
+            self.evidence_stop.cancel();
+        }
         let up_to_seq = json["up_to_seq"].as_u64().unwrap_or(0);
 
         tracing::info!(

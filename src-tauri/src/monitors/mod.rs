@@ -37,6 +37,7 @@ pub struct MonitorCtx {
     pub audio: Option<Arc<audio::Meter>>,
     pub webcam: Option<Arc<webcam::Feed>>,
     pub bus: EventSender,
+    pub evidence_stop: tokio_util::sync::CancellationToken,
     pub shutdown: tokio_util::sync::CancellationToken,
     pub dev_mode: bool,
     pub policy: Arc<Policy>,
@@ -53,6 +54,7 @@ impl MonitorCtx {
             audio: policy.enable_microphone.then(|| Arc::new(audio::Meter::default())),
             webcam: None,
             bus,
+            evidence_stop: Default::default(),
             shutdown,
             dev_mode,
             policy,
@@ -125,11 +127,15 @@ impl Drop for ActiveMonitors {
 pub fn start_all_monitors(ctx: MonitorCtx) -> ActiveMonitors {
     let mut monitor_list: Vec<Box<dyn Monitor>> = vec![
         Box::new(focus::FocusMonitor::new()),
-        Box::new(display::DisplayMonitor::new()),
-        Box::new(clipboard::ClipboardMonitor::new()),
         Box::new(power_session::PowerSessionMonitor::new()),
     ];
 
+    if ctx.policy.monitor_guard {
+        monitor_list.push(Box::new(display::DisplayMonitor::new()));
+    }
+    if ctx.policy.clear_clipboard {
+        monitor_list.push(Box::new(clipboard::ClipboardMonitor::new()));
+    }
     if ctx.policy.block_processes {
         monitor_list.push(Box::new(process::ProcessMonitor::new()));
     }

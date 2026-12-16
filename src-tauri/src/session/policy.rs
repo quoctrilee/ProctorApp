@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Policy returned by POST /api/v1/sessions/join
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
     /// Exams use local webcam analysis unless disabled. Consent is per session.
     #[serde(default = "webcam_default")]

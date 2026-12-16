@@ -1,6 +1,7 @@
 mod native;
 mod recognition;
 mod runtime;
+mod signals;
 #[cfg(test)]
 mod tests;
 
@@ -131,10 +132,15 @@ impl Monitor for WebcamMonitor {
             tokio::select! {
                 biased;
                 _ = stop.cancelled() => {}
-                result = monitor(&feed, &stop) => {
+                result = monitor(&feed, &stop, &ctx.bus) => {
                     if let Err(error) = result {
                         tracing::warn!(%error,"Webcam monitor unavailable");
                         feed.fail("runtime");
+                        let _ = ctx.bus.try_send(crate::events::model::RawEvent::new(
+                            "MONITOR_FAILED", crate::events::model::EventSource::App,
+                            crate::events::model::Severity::Warning,
+                            serde_json::json!({"monitor":"webcam"}), None,
+                        ));
                     }
                 }
             }
@@ -175,7 +181,12 @@ fn capture(tx: watch::Sender<Option<Arc<Capture>>>, stop: CancellationToken) {
     }
 }
 
-async fn monitor(feed: &Arc<Feed>, stop: &CancellationToken) -> anyhow::Result<()> {
+async fn monitor(
+    feed: &Arc<Feed>,
+    stop: &CancellationToken,
+    bus: &super::EventSender,
+) -> anyhow::Result<()> {
+    let mut signals = signals::Signals::default();
     let mut engine = tokio::task::spawn_blocking(|| {
         let exe = std::env::current_exe()?;
         Engine::load(&exe.with_file_name("resources"))
@@ -191,11 +202,13 @@ async fn monitor(feed: &Arc<Feed>, stop: &CancellationToken) -> anyhow::Result<(
             Ok(Ok(())) => {}
             Ok(Err(_)) => anyhow::bail!("capture stopped"),
             Err(_) => {
+                signals.lost(bus);
                 feed.fail("camera");
                 continue;
             }
         }
         let Some(capture) = rx.borrow_and_update().clone() else {
+            signals.lost(bus);
             feed.fail("camera");
             continue;
         };
@@ -222,12 +235,19 @@ async fn monitor(feed: &Arc<Feed>, stop: &CancellationToken) -> anyhow::Result<(
             break;
         }
         if rx.borrow().is_none() {
+            signals.lost(bus);
             feed.fail("camera");
             continue;
         }
         match result {
-            Ok((result, jpeg)) => feed.publish(result, jpeg, generation),
-            Err(_) => feed.fail("inference"),
+            Ok((result, jpeg)) => {
+                signals.observe(Instant::now(), result.risk_signals(), bus);
+                feed.publish(result, jpeg, generation);
+            }
+            Err(_) => {
+                signals.lost(bus);
+                feed.fail("inference");
+            }
         }
     }
     Ok(())

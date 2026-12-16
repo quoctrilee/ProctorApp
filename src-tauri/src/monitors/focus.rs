@@ -27,7 +27,7 @@ struct FocusHookContext {
     dev_mode: bool,
     app_pid: u32,
     last_pid: u32,
-    last_away_start: Option<u64>,
+    last_away_start: Option<std::time::Instant>,
 }
 
 thread_local! {
@@ -113,7 +113,7 @@ unsafe extern "system" fn win_event_proc(
 
             ctx.last_pid = pid;
             if ctx.last_away_start.is_none() {
-                ctx.last_away_start = Some(now);
+                ctx.last_away_start = Some(std::time::Instant::now());
             }
 
             if ctx.dev_mode {
@@ -150,7 +150,13 @@ unsafe extern "system" fn win_event_proc(
             }
         } else {
             // Regained focus to this application
-            let away_ms = ctx.last_away_start.map(|start| now.saturating_sub(start)).unwrap_or(0);
+            let away_ms = ctx.last_away_start.map(|start| start.elapsed().as_millis() as u64).unwrap_or(0);
+            if !ctx.dev_mode && ctx.last_away_start.is_some() {
+                let _ = ctx.bus.try_send(RawEvent::new(
+                    "app.focus.gained", EventSource::Os, Severity::Info,
+                    serde_json::json!({ "away_ms": away_ms }), None,
+                ));
+            }
             ctx.last_pid = pid;
             ctx.last_away_start = None;
 

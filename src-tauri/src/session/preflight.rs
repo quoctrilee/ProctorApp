@@ -26,10 +26,7 @@ impl PreflightReport {
     }
 }
 
-fn microphone_check(enabled: bool, probe: impl FnOnce() -> Result<(), String>) -> (bool, Option<String>) {
-    if !enabled {
-        return (true, Some("Phiên này không yêu cầu micro.".into()));
-    }
+fn microphone_check(probe: impl FnOnce() -> Result<(), String>) -> (bool, Option<String>) {
     match probe() {
         Ok(()) => (true, Some("Đã nhận dữ liệu âm thanh.".into())),
         Err(message) => (false, Some(message)),
@@ -42,31 +39,41 @@ pub fn run_preflight(
     server_time: Option<(u64, u64)>,
     on_progress: impl Fn(&str, bool, Option<&str>),
 ) -> PreflightReport {
-    let checks = [
-        ("microphone_present", microphone_check(policy.enable_microphone, crate::monitors::audio::check_microphone)),
-        ("server_reachable", match server_time {
-            Some(_) => (true, None),
-            None => (false, Some("Không kết nối được với máy chủ thi".into())),
-        }),
-        ("webview2_runtime", (true, None)), // This command runs from the WebView2 launcher.
-        ("os_version", check_os_version()),
-        ("single_monitor", check_monitor_count(policy.max_monitors)),
-        ("not_vm", if policy.vm_detect { check_not_vm() } else { (true, None) }),
-        ("not_remote_desktop", check_not_remote_desktop()),
-        ("blocked_processes", match check_blocked_processes(policy) {
+    let mut checks = Vec::new();
+    let mut record = |id: &str, (passed, message): (bool, Option<String>)| {
+        on_progress(id, passed, message.as_deref());
+        checks.push(CheckResult { id: id.into(), passed, message });
+    };
+    if policy.enable_microphone {
+        record("microphone_present", microphone_check(crate::monitors::audio::check_microphone));
+    }
+    record("server_reachable", match server_time {
+        Some(_) => (true, None),
+        None => (false, Some("Không kết nối được với máy chủ thi".into())),
+    });
+    record("webview2_runtime", (true, None)); // Runs from the WebView2 launcher.
+    record("os_version", check_os_version());
+    if policy.monitor_guard {
+        record("single_monitor", check_monitor_count(policy.max_monitors));
+    }
+    if policy.vm_detect {
+        record("not_vm", check_not_vm());
+    }
+    record("not_remote_desktop", check_not_remote_desktop());
+    if policy.block_processes {
+        record("blocked_processes", match check_blocked_processes(policy) {
             Ok(()) => (true, None),
             Err(message) => (false, Some(message)),
-        }),
-        ("clock_integrity", match server_time {
+        });
+    }
+    if policy.integrity_check {
+        record("clock_integrity", match server_time {
             Some((server, local)) if server.abs_diff(local) >= 60_000 =>
                 (true, Some("Đồng hồ máy lệch ít nhất 60 giây so với máy chủ".into())),
             _ => (true, None),
-        }),
-    ];
-    PreflightReport::new(checks.into_iter().map(|(id, (passed, message))| {
-        on_progress(id, passed, message.as_deref());
-        CheckResult { id: id.into(), passed, message }
-    }).collect())
+        });
+    }
+    PreflightReport::new(checks)
 }
 
 #[cfg(windows)]
@@ -171,10 +178,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn audio_probe_only_runs_when_required() {
-        assert!(microphone_check(false, || panic!()).0);
-        assert!(microphone_check(true, || Ok(())).0);
-        let (passed, message) = microphone_check(true, || Err("denied".into()));
+    fn disabled_room_checks_are_absent_from_progress_and_report() {
+        let policy = super::super::policy::Policy::from_json(&serde_json::json!({
+            "webcam_enabled": false, "enable_microphone": false, "monitor_guard": false,
+            "usb_guard": false, "block_processes": false, "vm_detect": false,
+            "integrity_check": false, "lock_keyboard": false, "clear_clipboard": false,
+            "exclude_from_capture": false
+        }));
+        assert!(!policy.webcam_enabled && !policy.usb_guard && !policy.lock_keyboard
+            && !policy.clear_clipboard && !policy.exclude_from_capture);
+        let progress = std::cell::RefCell::new(Vec::new());
+        let report = run_preflight(&policy, Some((0, 90_000)), |id, _, _| {
+            progress.borrow_mut().push(id.to_owned());
+        });
+        let required = ["server_reachable", "webview2_runtime", "os_version", "not_remote_desktop"];
+        assert_eq!(progress.into_inner(), required);
+        assert_eq!(report.checks.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), required);
+    }
+
+    #[test]
+    fn required_audio_probe_can_block_preflight() {
+        assert!(microphone_check(|| Ok(())).0);
+        let (passed, message) = microphone_check(|| Err("denied".into()));
         let report = PreflightReport::new(vec![CheckResult {
             id: "microphone_present".into(), passed, message,
         }]);

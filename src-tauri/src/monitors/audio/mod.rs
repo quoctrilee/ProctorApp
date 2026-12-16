@@ -72,7 +72,7 @@ impl Monitor for AudioMonitor {
         // Start VAD processor task
         let handle = tokio::spawn(async move {
             if let Err(e) =
-                detector::run_detector(sample_rx, ctx.bus.clone(), cancel.clone(), &meter).await
+                detector::run_detector(sample_rx, ctx.bus.clone(), cancel.clone(), &meter, ctx.evidence_stop).await
             {
                 if cancel.is_cancelled() {
                     return;

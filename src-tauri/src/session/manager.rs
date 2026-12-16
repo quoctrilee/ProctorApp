@@ -454,24 +454,22 @@ impl SessionManager {
         result
     }
 
-    /// Renew consent if either device requirement changes.
+    /// A changed room policy invalidates the previous disclosure and preflight.
     pub async fn update_waiting_policy(&self, id: &str, policy: &serde_json::Value) -> AppResult<Option<bool>> {
         let mut active = self.active.lock().await;
         if let Some(session) = active.as_mut().filter(|session| session.session_id == id &&
             matches!(session.state, SessionState::Joined | SessionState::Ready)) {
             let parsed = Policy::from_json(policy);
-            let conn = session.db_conn.lock().await;
-            conn.execute("UPDATE session SET policy_json = ?1 WHERE id = ?2",
-                rusqlite::params![policy.to_string(), id])?;
-            let changed = session.policy.webcam_enabled != parsed.webcam_enabled
-                || session.policy.enable_microphone != parsed.enable_microphone;
-            if changed {
-                session_repo::update_session_state(&conn, id, SessionState::Joined)?;
-                session.state = SessionState::Joined;
-                session.webcam_consent = WebcamConsent::Pending;
+            if session.policy == parsed {
+                return Ok(None);
             }
+            let conn = session.db_conn.lock().await;
+            conn.execute("UPDATE session SET policy_json = ?1, state = ?2 WHERE id = ?3",
+                rusqlite::params![policy.to_string(), SessionState::Joined.as_db_str(), id])?;
+            session.state = SessionState::Joined;
+            session.webcam_consent = WebcamConsent::Pending;
             session.policy = parsed;
-            return Ok(changed.then_some(session.policy.webcam_enabled));
+            return Ok(Some(session.policy.webcam_enabled));
         }
         Ok(None)
     }
@@ -523,6 +521,13 @@ impl SessionManager {
             let conn = sess.db_conn.lock().await;
             session_repo::update_session_state(&conn, &sess.session_id, SessionState::Ready)?;
             if let Some((server, local)) = server_time {
+                if sess.policy.integrity_check && server.abs_diff(local) >= 60_000 {
+                    sess.pipeline.send(crate::events::model::RawEvent::new(
+                        "PREFLIGHT_RESULT", crate::events::model::EventSource::App,
+                        crate::events::model::Severity::Info,
+                        serde_json::json!({"clock_skew_ms": server.abs_diff(local)}), None,
+                    ));
+                }
                 session_repo::update_clock_offset(&conn, &sess.session_id, server as i64 - local as i64)?;
             }
             sess.state = SessionState::Ready;
@@ -582,6 +587,7 @@ impl SessionManager {
             AppConfig::is_dev_mode(),
             Arc::new(sess.policy.clone()),
         );
+        monitor_ctx.evidence_stop = sess.sync.evidence_stop.clone();
         monitor_ctx.webcam = webcam.clone();
         sess.webcam = webcam;
         let monitors = crate::monitors::start_all_monitors(monitor_ctx);
@@ -1055,6 +1061,23 @@ mod tests {
             pipeline, sync: SyncService::new(), db_conn: Arc::new(Mutex::new(db)), notify_sync,
         });
         mgr
+    }
+
+    #[tokio::test]
+    async fn system_policy_changes_invalidate_ready_but_never_change_a_running_exam() {
+        let mgr = waiting_session().await;
+        mgr.active.lock().await.as_mut().unwrap().state = SessionState::Ready;
+        let policy = serde_json::json!({"monitor_guard":false, "integrity_check":false});
+        assert!(mgr.update_waiting_policy("waiting", &policy).await.unwrap().is_some());
+        assert_eq!(mgr.get_state().await, Some(SessionState::Joined));
+        assert!(!mgr.get_policy().await.integrity_check);
+        mgr.active.lock().await.as_mut().unwrap().state = SessionState::Ready;
+        assert_eq!(mgr.update_waiting_policy("waiting", &policy).await.unwrap(), None);
+        assert_eq!(mgr.get_state().await, Some(SessionState::Ready));
+        mgr.active.lock().await.as_mut().unwrap().state = SessionState::InProgress;
+        let changed = serde_json::json!({"monitor_guard":true, "integrity_check":true});
+        assert_eq!(mgr.update_waiting_policy("waiting", &changed).await.unwrap(), None);
+        assert!(!mgr.get_policy().await.monitor_guard);
     }
 
     #[tokio::test]

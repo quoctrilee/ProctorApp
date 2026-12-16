@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+
+# Uploaded images — keep folder structure but ignore actual files
+public/ai-violations/*
+public/screenshots/*
+public/audio-clips/*
+
+# Keep the folders tracked (so they exist on fresh clone)
+!public/ai-violations/.gitkeep
+!public/screenshots/.gitkeep
+!public/audio-clips/.gitkeep

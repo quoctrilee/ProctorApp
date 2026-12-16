@@ -35,7 +35,7 @@ impl LockdownManager {
 
     /// Engage all lockdown features using a Send-safe raw HWND value.
     #[cfg(target_os = "windows")]
-    pub fn engage(&mut self, hwnd_raw: isize, lock_keyboard: bool, app: tauri::AppHandle, events: crate::monitors::EventSender) {
+    pub fn engage(&mut self, hwnd_raw: isize, policy: &crate::session::policy::Policy, app: tauri::AppHandle, events: crate::monitors::EventSender) {
         if self.engaged.swap(true, Ordering::AcqRel) {
             return; // already engaged
         }
@@ -45,8 +45,8 @@ impl LockdownManager {
         if self.dev_mode {
             tracing::warn!("Dev mode: lockdown features will LOG ONLY (not block)");
             // Install hook in dev mode (logs but doesn't block)
-            if lock_keyboard {
-                let _ = keyboard_hook::install_hook(true, app, events);
+            if policy.lock_keyboard {
+                let _ = keyboard_hook::install_hook(true, policy.exclude_from_capture, app, events);
             }
             return;
         }
@@ -61,7 +61,7 @@ impl LockdownManager {
         foreground_guard::start_foreground_guard(hwnd, stop);
 
         // Install keyboard hook
-        if lock_keyboard && !keyboard_hook::install_hook(false, app.clone(), events) {
+        if policy.lock_keyboard && !keyboard_hook::install_hook(false, policy.exclude_from_capture, app.clone(), events) {
             use tauri::Emitter;
             let _ = app.emit("hud-notice", serde_json::json!({
                 "level": "warning",
