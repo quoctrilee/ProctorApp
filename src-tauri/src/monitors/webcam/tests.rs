@@ -141,20 +141,20 @@ fn class_filter_uses_all_80_channels_and_skip_is_distinct_from_empty() {
 fn preview_keeps_only_latest_and_discards_in_flight_packets_after_hide() {
     let feed = Feed::new();
     let frame = |id| recognition::combine(id, &Transform::new(640, 480), vec![], vec![], None);
-    feed.publish(frame(1), Some(String::new()), 0);
-    feed.publish(frame(2), Some(String::new()), 0);
+    feed.publish(frame(1), Some(String::new()), 0, Default::default());
+    feed.publish(frame(2), Some(String::new()), 0, Default::default());
     assert_eq!(feed.take().unwrap().unwrap().result.frame_id, 2);
     assert!(feed.take().unwrap().is_none());
     feed.show(false);
-    feed.publish(frame(3), None, 1);
+    feed.publish(frame(3), None, 1, Default::default());
     assert_eq!(feed.status().hint, Some("no_face"));
     feed.show(true);
-    feed.publish(frame(4), Some(String::new()), 0);
+    feed.publish(frame(4), Some(String::new()), 0, Default::default());
     assert!(feed.take().unwrap().is_none());
     feed.fail("camera");
     assert_eq!(feed.status().hint, Some("camera"));
     assert!(feed.take().is_err());
-    feed.publish(frame(5), Some(String::new()), 2);
+    feed.publish(frame(5), Some(String::new()), 2, Default::default());
     assert_eq!(feed.status().hint, Some("no_face"));
     assert_eq!(feed.take().unwrap().unwrap().result.frame_id, 5);
 }

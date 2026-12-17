@@ -15,7 +15,7 @@ interface FrameResult {
   objects_scanned: boolean;
   objects: (Detection & { class_id: number; name: string })[];
 }
-type Packet = { jpeg: string; result: FrameResult };
+type Packet = { jpeg: string; result: FrameResult; head: Pick<FrameResult, "yaw" | "pitch"> & { hint: string | null } };
 const labels: Record<number, string> = { 0: "Người", 63: "Laptop", 67: "Điện thoại", 73: "Sách" };
 const faceColor = "#50f5ce";
 const objectColor = "#ffac48";
@@ -123,7 +123,7 @@ export default function WebcamPreview() {
           current = { image, result: packet.result };
           draw(target, image, packet.result);
           lastFrame = performance.now();
-          setResult(packet.result);
+          setResult({ ...packet.result, yaw: packet.head.yaw, pitch: packet.head.pitch });
         } else if (current && performance.now()-lastFrame > 3000) {
           clear("camera");
         }

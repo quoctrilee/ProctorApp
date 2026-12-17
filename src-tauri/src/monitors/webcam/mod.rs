@@ -1,3 +1,4 @@
+mod head;
 mod native;
 mod recognition;
 mod runtime;
@@ -22,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 pub struct Packet {
     jpeg: String,
     result: FrameResult,
+    head: head::Reading,
 }
 
 struct Preview {
@@ -88,7 +90,13 @@ impl Feed {
         state.hint = None;
         state.error = Some(reason);
     }
-    fn publish(&self, result: FrameResult, jpeg: Option<String>, generation: u64) {
+    fn publish(
+        &self,
+        result: FrameResult,
+        jpeg: Option<String>,
+        generation: u64,
+        head: head::Reading,
+    ) {
         let mut state = self.state();
         state.error = None;
         let count = result.face_count();
@@ -96,11 +104,11 @@ impl Feed {
         state.hint = match (phone, count) {
             (true, _) => Some("phone"),
             (_, 0) => Some("no_face"),
-            (_, 1) => None,
+            (_, 1) => head.hint,
             _ => Some("multiple_faces"),
         };
         if state.visible && generation == state.generation {
-            state.latest = jpeg.map(|jpeg| Packet { jpeg, result });
+            state.latest = jpeg.map(|jpeg| Packet { jpeg, result, head });
         }
     }
 }
@@ -241,8 +249,10 @@ async fn monitor(
         }
         match result {
             Ok((result, jpeg)) => {
-                signals.observe(Instant::now(), result.risk_signals(), bus);
-                feed.publish(result, jpeg, generation);
+                let now = Instant::now();
+                signals.observe(now, result.risk_signals(), bus);
+                let head = signals.head.observe(now, result.head_sample(), bus);
+                feed.publish(result, jpeg, generation, head);
             }
             Err(_) => {
                 signals.lost(bus);

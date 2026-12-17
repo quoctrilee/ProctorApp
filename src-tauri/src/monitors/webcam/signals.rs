@@ -13,6 +13,7 @@ const RULES: [&str; 5] = [
 
 #[derive(Default)]
 pub(super) struct Signals {
+    pub(super) head: super::head::Monitor,
     frames: VecDeque<(Instant, [bool; 5])>,
     active: [bool; 5],
     absent_since: Option<Instant>,
@@ -22,6 +23,7 @@ pub(super) struct Signals {
 impl Signals {
     pub fn lost(&mut self, bus: &EventSender) {
         if !self.lost {
+            self.head.interrupt();
             self.lost = true;
             self.frames.clear();
             self.absent_since = None;

@@ -30,6 +30,7 @@ const names: Record<string,string> = {
 const camera: Record<string,string> = {
   webcam_phone: 'Điện thoại', webcam_multi_person: 'Nhiều người', webcam_laptop: 'Laptop',
   webcam_book: 'Sách', webcam_no_person: 'Không có người',
+  webcam_head_turn: 'Quay đầu', webcam_head_up: 'Ngẩng đầu', webcam_head_down: 'Cúi đầu',
 }
 interface SessionEvent {
   id: string
@@ -51,6 +52,10 @@ function description(row: SessionEvent) {
   const detail = [typeof p.rule === 'string' && camera[p.rule], p.combo, p.process, app, p.monitor]
     .filter(value => typeof value === 'string' && value.length)
   const ms = p.duration_ms ?? p.away_ms
+  if (p.rule === 'webcam_head_turn') {
+    if (p.direction === 'left') detail.push('Trái')
+    if (p.direction === 'right') detail.push('Phải')
+  }
   if (typeof ms === 'number') detail.push((ms/1000).toLocaleString('vi-VN',{maximumFractionDigits:2}) + ' giây')
   return [label,...detail].join(' · ')
 }
