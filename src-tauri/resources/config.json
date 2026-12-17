@@ -1,5 +1,5 @@
 {
-  "server_base_url": "http://127.0.0.1:5001",
+  "server_base_url": "https://proctorapp-3rnw.onrender.com",
   "allow_insecure_loopback": true,
   "log_level": "info"
 }

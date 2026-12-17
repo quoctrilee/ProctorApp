@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import type { Severity } from "@/bindings/Severity";
+import appConfig from "../../src-tauri/resources/config.json";
 
 export interface SessionInfo {
   sessionId: string;
@@ -58,7 +59,7 @@ interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   appVersion: "0.1.0",
   devMode: false,
-  serverBaseUrl: "http://127.0.0.1:5001",
+  serverBaseUrl: appConfig.server_base_url,
   session: null,
   sessionState: "IDLE",
   setSession: (session, warningCount = 0) => set((state) => {

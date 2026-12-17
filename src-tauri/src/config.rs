@@ -12,7 +12,7 @@ pub struct AppConfig {
 }
 
 fn default_server_url() -> String {
-    "http://127.0.0.1:5001".into()
+    "https://proctorapp-3rnw.onrender.com".into()
 }
 
 fn default_log_level() -> String {
@@ -111,6 +111,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_server_url_matches_bundled_api() {
+        let bundled: AppConfig =
+            serde_json::from_str(include_str!("../resources/config.json")).unwrap();
+        assert_eq!(bundled.server_base_url, "https://proctorapp-3rnw.onrender.com");
+        assert_eq!(AppConfig::default().server_base_url, bundled.server_base_url);
+        bundled.validate_server_url().unwrap();
+    }
+
+    #[test]
     fn accepts_https_and_configured_http_loopback() {
         for endpoint in ["https://exam.example.com", "http://localhost:5001", "http://[::1]:5001"] {
             let config = AppConfig { server_base_url: endpoint.into(), ..AppConfig::default() };
@@ -120,7 +129,11 @@ mod tests {
             let config = AppConfig { server_base_url: endpoint.into(), ..AppConfig::default() };
             assert!(config.validate_server_url().is_err(), "{endpoint}");
         }
-        let config = AppConfig { allow_insecure_loopback: false, ..AppConfig::default() };
+        let config = AppConfig {
+            server_base_url: "http://127.0.0.1:5001".into(),
+            allow_insecure_loopback: false,
+            ..AppConfig::default()
+        };
         assert!(config.validate_server_url().is_err());
     }
 }
