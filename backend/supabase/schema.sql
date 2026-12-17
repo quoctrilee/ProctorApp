@@ -124,6 +124,7 @@ CREATE INDEX IF NOT EXISTS tauri_sessions_room_id_student_id
 CREATE INDEX IF NOT EXISTS tauri_sessions_room_id_machine_id
   ON public.tauri_sessions (room_id, machine_id);
 
+ALTER TABLE public.tauri_events ADD COLUMN IF NOT EXISTS evidence_path TEXT;
 CREATE INDEX IF NOT EXISTS tauri_events_session_type_idx
   ON public.tauri_events (session_id, (jsonb_extract_path_text(event, 'type')));
 

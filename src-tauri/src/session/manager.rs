@@ -70,6 +70,7 @@ enum WebcamConsent {
 /// Active session context (held in memory while session is live)
 #[allow(dead_code)]
 struct ActiveSession {
+    upload_evidence: bool,
     webcam_consent: WebcamConsent,
     webcam: Option<Arc<Feed>>,
     pub session_id: String,
@@ -413,6 +414,7 @@ impl SessionManager {
         let mut sync = SyncService::new();
         sync.start(http, session_id.clone(), db_conn.clone(), notify_sync.clone(), app_handle, heartbeat_interval_ms);
         *active = Some(ActiveSession {
+            upload_evidence: json["upload_evidence"] == true,
             webcam_consent: WebcamConsent::Pending,
             webcam: None,
             session_id,
@@ -633,6 +635,7 @@ impl SessionManager {
             Arc::new(sess.policy.clone()),
         );
         monitor_ctx.evidence_stop = sess.sync.evidence_stop.clone();
+        monitor_ctx.upload_evidence = sess.upload_evidence;
         monitor_ctx.webcam = webcam.clone();
         sess.webcam = webcam;
         let monitors = crate::monitors::start_all_monitors(monitor_ctx);
@@ -1125,6 +1128,7 @@ mod tests {
             Arc::new(|_| Ok(())), Arc::new(|_| {}), notify_sync.clone(),
         );
         *mgr.active.lock().await = Some(ActiveSession {
+            upload_evidence: false,
             session_id: "waiting".into(), token: String::new(), exam_url: String::new(),
             policy: Policy::default(), state: SessionState::Joined,
             webcam_consent: WebcamConsent::Pending, webcam: None, monitors: None, monitor_cancel: None,
@@ -1278,6 +1282,7 @@ mod tests {
         {
             let mut active = mgr.active.lock().await;
             *active = Some(ActiveSession {
+                upload_evidence: false,
                 webcam_consent: WebcamConsent::Granted,
                 webcam: Some(Arc::new(Feed::new())),
                 session_id: id.clone(),

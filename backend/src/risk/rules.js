@@ -7,7 +7,7 @@ const definitions = [
   ['monitor_failed', 'Lỗi giám sát', 'system', 20, 40],
   ['usb', 'Cắm USB', 'device', 40, 70, true, 'usb_guard'],
   ['audio_speech', 'Tiếng nói', 'audio', 30, 60, true, 'enable_microphone'],
-  ['webcam_phone', 'Điện thoại', 'webcam', 30, 60],
+  ['webcam_phone', 'Điện thoại', 'webcam', 40, 80],
   ['webcam_multi_person', 'Nhiều người', 'webcam', 30, 60],
   ['webcam_laptop', 'Laptop', 'webcam', 30, 60],
   ['webcam_book', 'Sách', 'webcam', 20, 40],

@@ -140,7 +140,7 @@ impl Monitor for WebcamMonitor {
             tokio::select! {
                 biased;
                 _ = stop.cancelled() => {}
-                result = monitor(&feed, &stop, &ctx.bus) => {
+                result = monitor(&feed, &stop, &ctx) => {
                     if let Err(error) = result {
                         tracing::warn!(%error,"Webcam monitor unavailable");
                         feed.fail("runtime");
@@ -192,8 +192,11 @@ fn capture(tx: watch::Sender<Option<Arc<Capture>>>, stop: CancellationToken) {
 async fn monitor(
     feed: &Arc<Feed>,
     stop: &CancellationToken,
-    bus: &super::EventSender,
+    ctx: &MonitorCtx,
 ) -> anyhow::Result<()> {
+    let bus = &ctx.bus;
+    let (frame_bus, mut detections) = tokio::sync::mpsc::channel(10);
+    let mut saved = 0;
     let mut signals = signals::Signals::default();
     let mut engine = tokio::task::spawn_blocking(|| {
         let exe = std::env::current_exe()?;
@@ -235,7 +238,7 @@ async fn monitor(
                 };
                 Ok((result, jpeg))
             });
-            (engine, result)
+            (engine, (result, capture))
         })
         .await?;
         engine = returned;
@@ -247,12 +250,30 @@ async fn monitor(
             feed.fail("camera");
             continue;
         }
+        let (result, capture) = result;
         match result {
             Ok((result, jpeg)) => {
                 let now = Instant::now();
-                signals.observe(now, result.risk_signals(), bus);
-                let head = signals.head.observe(now, result.head_sample(), bus);
+                signals.observe(now, result.risk_signals(), &frame_bus);
+                let head = signals.head.observe(now, result.head_sample(), &frame_bus);
                 feed.publish(result, jpeg, generation, head);
+                // Attach only the frame that triggered a confirmed detection, even with preview hidden.
+                while let Ok(mut event) = detections.try_recv() {
+                    if event.event_type == "WEBCAM_DETECTED" && ctx.upload_evidence
+                        && !ctx.evidence_stop.is_cancelled() && saved < 10
+                    {
+                        let source = capture.clone();
+                        let photo = tokio::task::spawn_blocking(move || save_photo(&source.frame)).await;
+                        if let Ok(Ok((name, sha))) = photo {
+                            event.payload["image_path"] = name.into();
+                            event.payload["image_sha256"] = sha.into();
+                            saved += 1;
+                        } else {
+                            event.payload["evidence_status"] = "failed".into();
+                        }
+                    }
+                    if bus.send(event).await.is_err() { return Ok(()); }
+                }
             }
             Err(_) => {
                 signals.lost(bus);
@@ -261,4 +282,16 @@ async fn monitor(
         }
     }
     Ok(())
+}
+
+fn save_photo(frame: &Frame) -> anyhow::Result<(String, String)> {
+    use sha2::{Digest, Sha256};
+    let bytes = frame.jpeg()?;
+    anyhow::ensure!(bytes.len() <= 1_048_576);
+    let dir = dirs_next::data_local_dir().ok_or_else(|| anyhow::anyhow!("Missing data directory"))?
+        .join("ProctorApp/data/webcam-evidence");
+    std::fs::create_dir_all(&dir)?;
+    let name = format!("{}.jpg", uuid::Uuid::now_v7().simple());
+    std::fs::write(dir.join(&name), &bytes)?;
+    Ok((name, hex::encode(Sha256::digest(&bytes))))
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile, mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -352,14 +352,44 @@ test('room ownership, snapshot, retry, SSE, finish, review and device blocking',
   await request(visualPath+'/heartbeat',{state:'IN_PROGRESS'})
   const record = eventChain(visual)
   const phone = {rule:'webcam_phone',frames:10,hits:8,duration_ms:3000}
+  const jpeg = Buffer.from('ffd8ffe00002ffd9','hex')
+  const wav = Buffer.from('524946462600000057415645666d74201000000001000100803e0000007d00000200100064617461020000000000','hex')
+  const sha = data => createHash('sha256').update(data).digest('hex')
+  const objects = new Map()
+  const realFetch = globalThis.fetch
+  process.env.SUPABASE_URL = 'https://test-project.supabase.co'
+  process.env.SUPABASE_SECRET_KEY = 'sb_secret_test'
+  t.mock.method(globalThis, 'fetch', async (target, options) => {
+    if (!String(target).startsWith('https://test-project.supabase.co/')) return realFetch(target,options)
+    assert.equal(options.headers.apikey,'sb_secret_test')
+    const key = target.split('exam-evidence/')[1]
+    if (options.method === 'POST') objects.set(key,options.body)
+    return new Response(objects.get(key))
+  })
   const observations = [
-    record('WEBCAM_DETECTED',1,phone,3000),
-    record('AUDIO_SPEECH_DETECTED',2,{duration_ms:6000,clip_id:'c1'},7000),
+    {...record('WEBCAM_DETECTED',1,{...phone,image_sha256:sha(jpeg)},3000),source:'app'},
+    {...record('AUDIO_SPEECH_DETECTED',2,{duration_ms:6000,clip_id:'c1',clip_sha256:sha(wav),upload_evidence:true},7000),source:'audio'},
     record('WEBCAM_DETECTED',3,phone,10000),
     record('WEBCAM_SIGNAL_LOST',4,{},12000),
     record('WEBCAM_SIGNAL_RESTORED',5,{},16000),
   ]
-  await request(visualPath+'/events',{events:observations})
+  const accepted = await request(visualPath+'/events',{events:observations})
+  assert.deepEqual(accepted.upload_seqs.sort(),[1,2])
+  for (const [seq,body,mime] of [[1,jpeg,'image/jpeg'],[2,wav,'audio/wav']]) {
+    const path = visualPath+'/events/'+seq+'/evidence'
+    const headers = {authorization:'Bearer '+token,'content-type':mime}
+    assert.equal((await fetch(url+path,{method:'PUT',headers,body:Buffer.from('bad')})).status,422)
+    assert.equal((await fetch(url+path,{method:'PUT',headers,body})).status,200)
+    await request('/t'+path,undefined,404,2)
+    const response = await fetch(url+'/t'+path)
+    assert.equal(response.status,200)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),body)
+  }
+  assert.equal(objects.size,2)
+  assert.deepEqual((await request(visualPath+'/events',{events:observations})).upload_seqs,[])
+  assert.deepEqual((await request('/t'+visualPath+'/events')).events.slice(0,2).map(e=>e.evidence),['jpg','wav'])
+  delete process.env.SUPABASE_URL
+  delete process.env.SUPABASE_SECRET_KEY
   const currentScore = async () => (await request('/t/sessions?room_id=1')).sessions.find(s=>s.id===visual.session_id).risk_score
   const live = await currentScore()
   assert.deepEqual([live.provisional,live.total_score,live.level,live.queue],[true,110,2,'mandatory'])

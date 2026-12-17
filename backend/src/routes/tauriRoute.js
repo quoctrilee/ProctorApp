@@ -2,7 +2,8 @@ import { monitoringPolicy } from '../libs/monitoringPolicy.js'
 import { algorithm, heartbeatMs as interval, offlineMs, quality } from '../risk/score.js'
 import { finalizeMissing, freezeRoom, subscribe, updateScore } from '../risk/service.js'
 import ScoreRun from '../models/ScoreRun.js'
-import { Router } from 'express'
+import { Router, raw } from 'express'
+import { mediaFor, validMedia, storageEnabled, storageObject } from '../libs/evidence.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { Op, cast, col, fn, where } from 'sequelize'
 import { sequelize } from '../config/database.js'
@@ -53,7 +54,8 @@ function fail(status, code, message, extra = {}) {
 function route(handler) {
   return async (req, res, next) => {
     try {
-      res.json(await handler(req))
+      const result = await handler(req, res)
+      if (!res.headersSent) res.json(result)
     } catch (error) {
       if (!error.extra) return next(error)
       res.status(error.status).json({ error: { code: error.code, message: error.message }, ...error.extra })
@@ -159,6 +161,7 @@ desktopRouter.post('/sessions/join', route(async (req) => {
     }
     return {
       session_id: session.id, token, chain_seed: session.chain_seed,
+      upload_evidence: storageEnabled(),
       last_seq: session.last_seq, last_hash: session.last_hash, event_counts: session.event_counts,
       server_time_ms: Date.now(), heartbeat_interval_ms: interval,
       exam: { title: room.subject_name, url: null, starts_at: null, ends_at: null },
@@ -250,6 +253,17 @@ desktopRouter.post('/sessions/:id/events', route(async (req) => {
       acked.push({ id: event.id, seq: event.seq })
     }
     if (inserts.length) {
+      // Reserve slots before this batch can trigger the red-level cutoff.
+      const candidates = inserts.filter(row => row.hash_valid && mediaFor(row.event))
+      if (storageEnabled() && !session.evidence_stopped_at && candidates.length) {
+        let used = await TauriEvent.count({ where: { session_id: session.id, evidence_path: { [Op.ne]: null } }, transaction })
+        for (const row of candidates) {
+          if (session.policy[mediaFor(row.event).policy] && used < 20) {
+            row.evidence_path = 'pending'
+            used++
+          }
+        }
+      }
       await TauriEvent.bulkCreate(inserts, { transaction })
       const room = await ExamRoom.findByPk(session.room_id, { transaction })
       const started = !session.started_at && canStart(session, room) &&
@@ -263,8 +277,35 @@ desktopRouter.post('/sessions/:id/events', route(async (req) => {
       }, { transaction })
       await updateScore(session, transaction, room)
     }
-    return { up_to_seq: lastSeq, acked, rejected: [], capture_evidence: !session.evidence_stopped_at }
+    const uploads = storageEnabled() && events.some(mediaFor) ? await TauriEvent.findAll({
+      where: { session_id: session.id, seq: events.map(e => e.seq), evidence_path: 'pending' },
+      attributes: ['seq'], transaction,
+    }) : []
+    return { up_to_seq: lastSeq, acked, rejected: [], capture_evidence: !session.evidence_stopped_at,
+      upload_seqs: uploads.map(row => row.seq) }
   })
+}))
+
+const evidenceRoute = '/sessions/:id/events/:seq/evidence'
+async function evidenceEvent(session, seq) {
+  if (!number(Number(seq)) || Number(seq) > session.last_seq) badInput()
+  const row = await TauriEvent.findOne({ where: { session_id: session.id, seq: Number(seq), hash_valid: true } })
+  if (!row?.evidence_path || !mediaFor(row.event)) missing()
+  if (!storageEnabled()) fail(503, 'STORAGE_DISABLED', 'Chưa cấu hình Storage')
+  return row
+}
+
+desktopRouter.put(evidenceRoute, raw({ type: ['image/jpeg','audio/wav'], limit: '1mb', inflate: false }), route(async req => {
+  const session = await student(req)
+  const row = await evidenceEvent(session, req.params.seq)
+  const media = mediaFor(row.event)
+  if (!req.is(media.mime) || !validMedia(media, req.body)) badInput()
+  if (row.evidence_path !== 'pending') return { saved: true }
+  const path = session.room_id + '/' + session.id + '/' + row.id + '.' + media.ext
+  try { await storageObject(path, media, req.body) }
+  catch { fail(502, 'STORAGE_FAILED', 'Không lưu được bằng chứng') }
+  await row.update({ evidence_path: path })
+  return { saved: true }
 }))
 
 desktopRouter.post('/sessions/:id/finish', route(async (req) => {
@@ -368,6 +409,17 @@ teacherRouter.get('/sessions/:id/event-groups', route(async (req) => {
   return { through_seq: throughSeq, groups: groups.map(({ type, count }) => ({ type, count: Number(count) })) }
 }))
 
+teacherRouter.get(evidenceRoute, route(async (req, res) => {
+  const row = await evidenceEvent(await ownedSession(req), req.params.seq)
+  if (row.evidence_path === 'pending') fail(409, 'PENDING', 'Chưa nhận được tệp')
+  const media = mediaFor(row.event)
+  let bytes
+  try { bytes = await storageObject(row.evidence_path, media) }
+  catch { fail(502, 'STORAGE_FAILED', 'Không tải được bằng chứng') }
+  if (!validMedia(media, bytes)) fail(502, 'HASH_MISMATCH', 'Tệp không khớp với sự kiện')
+  res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }).type(media.mime).send(bytes)
+}))
+
 teacherRouter.get('/sessions/:id/events', route(async (req) => {
   const session = await ownedSession(req)
   const since = Number(req.query.since_seq ?? 0)
@@ -400,7 +452,8 @@ teacherRouter.get('/sessions/:id/events', route(async (req) => {
     query.offset = offset
   }
   const rows = await TauriEvent.findAll(query)
-  return { events: rows.map((row) => ({ ...row.event, hash_valid: row.hash_valid, received_at: row.createdAt })) }
+  return { events: rows.map(row => ({ ...row.event, hash_valid: row.hash_valid, received_at: row.createdAt,
+    evidence: row.evidence_path ? mediaFor(row.event)?.ext : undefined })) }
 }))
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, CircleCheck, TriangleAlert, Info } from 'lucide-react'
 import api from '@/lib/axios'
 import { Button } from '@/components/ui/button'
@@ -33,6 +33,7 @@ const camera: Record<string,string> = {
   webcam_head_turn: 'Quay đầu', webcam_head_up: 'Ngẩng đầu', webcam_head_down: 'Cúi đầu',
 }
 interface SessionEvent {
+  evidence?: 'jpg' | 'wav'
   id: string
   seq: number
   type: string
@@ -43,6 +44,37 @@ interface SessionEvent {
 }
 const date = new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const size = 10
+
+function Evidence({ session, row }: { session: string; row: SessionEvent }) {
+  const [url, setUrl] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(false)
+  const photo = row.evidence === 'jpg'
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
+  useEffect(() => () => request.current?.abort(), [])
+  async function open() {
+    const controller = new AbortController()
+    request.current = controller
+    setLoading(true)
+    setError(false)
+    try {
+      const result = await api.get<Blob>('/v1/teacher/sessions/' + session + '/events/' + row.seq + '/evidence',
+        { responseType: 'blob', signal: controller.signal })
+      if (!controller.signal.aborted) setUrl(URL.createObjectURL(result.data))
+    } catch { setError(true) } finally { setLoading(false) }
+  }
+  return <div className="space-y-2">
+    {url && (photo
+      ? <img src={url} alt="Ảnh webcam lúc phát hiện cảnh báo" className="max-h-80 max-w-full rounded-md"/>
+      : <audio controls src={url} className="max-w-full"/>)}
+    <Button type="button" variant="outline" size="sm" disabled={loading}
+      onClick={() => url ? setUrl('') : void open()}>
+      {loading ? 'Đang tải…' : url ? 'Đóng bằng chứng' : photo ? 'Xem ảnh webcam' : 'Nghe đoạn ghi âm'}
+    </Button>
+    {error && <p role="alert">Chưa tải được bằng chứng. Hãy thử lại sau khi máy thi đồng bộ.</p>}
+  </div>
+}
 
 function description(row: SessionEvent) {
   const p = row.payload
@@ -100,11 +132,13 @@ function Timeline({ id, seq, filter }: { id: string; seq: number; filter: string
               <time className="text-xs tabular-nums text-slate-500" title={new Date(row.ts).toLocaleString('vi-VN')}>{Number.isFinite(new Date(row.ts).getTime()) ? date.format(row.ts) : '—'}</time>
               <span className={'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ' + tone}><Icon size={13}/>{severity[row.severity]}</span>
               <span className="order-last w-full min-w-0 break-words font-medium text-slate-800 sm:order-none sm:w-auto sm:flex-1">{description(row)}</span>
+              {row.evidence && <span className="text-xs font-medium text-blue-700">{row.evidence === 'jpg' ? 'Ảnh' : 'Ghi âm'}</span>}
               {!row.hash_valid && <span className="text-rose-700">Sai mã kiểm tra</span>}
               <ChevronDown className="ml-auto size-4 text-slate-400 group-open:rotate-180"/>
             </summary>
             <div className="mb-3 space-y-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
               <p>#{row.seq} · {new Date(row.ts).toLocaleString('vi-VN')} · {row.type}</p>
+              {row.evidence && <Evidence key={row.id} session={id} row={row}/>}
               {row.payload.evidence_status === 'stopped_at_red' && <p>Đã dừng lưu clip khi lên Đỏ.</p>}
               <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(row.payload,null,2)}</pre>
             </div>

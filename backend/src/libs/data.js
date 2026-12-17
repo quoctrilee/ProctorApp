@@ -9,6 +9,7 @@ import '../models/TauriEvent.js'
 import '../models/ScoreRun.js'
 
 const additions = {
+  tauri_events: { evidence_path: 'TEXT' },
   exam_rooms: {
     monitoring_policy: 'JSONB',
     risk_config: 'JSONB',
@@ -30,7 +31,7 @@ async function upgradeSchema() {
     SELECT c.relname, a.attname, c.relrowsecurity
     FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
     WHERE c.relnamespace = 'public'::regnamespace
-      AND c.relname IN ('exam_rooms', 'tauri_sessions', 'score_runs')
+      AND c.relname IN ('exam_rooms', 'tauri_sessions', 'tauri_events', 'score_runs')
       AND a.attnum > 0 AND NOT a.attisdropped
   `, { type: QueryTypes.SELECT })
 

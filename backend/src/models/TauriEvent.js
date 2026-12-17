@@ -8,6 +8,7 @@ const TauriEvent = sequelize.define('TauriEvent', {
   id: { type: DataTypes.UUID, allowNull: false },
   event: jsonColumn('event'),
   hash_valid: { type: DataTypes.BOOLEAN, allowNull: false },
+  evidence_path: DataTypes.TEXT,
 }, { tableName: 'tauri_events', updatedAt: false })
 
 TauriEvent.belongsTo(TauriSession, { foreignKey: 'session_id', onDelete: 'CASCADE' })

@@ -1,5 +1,34 @@
 # Backend dashboard ProctorApp Tauri
 
+## Ảnh và âm thanh trên Supabase Free
+
+1. Trong Supabase Dashboard, mở **Storage → New bucket**, đặt tên `exam-evidence`,
+   tắt **Public bucket**, giới hạn 1 MB và cho phép `image/jpeg`, `audio/wav`.
+   Không thêm quyền đọc hoặc ghi cho `anon`. Backend dùng khóa riêng.
+2. Lấy Project URL ở **Connect** và tạo Secret key ở **Settings → API Keys**.
+   Thêm hai dòng sau vào `backend/.env`. Giữ nguyên `DATABASE_URL` nếu đã kết nối PostgreSQL.
+
+   ```dotenv
+   SUPABASE_URL=https://PROJECT_REF.supabase.co
+   SUPABASE_SECRET_KEY=sb_secret_...
+   ```
+
+3. Chạy lại `npm start` trong backend, `npm run dev` trong frontend, `pnpm tauri dev`
+   ở thư mục gốc. Backend tự thêm `tauri_events.evidence_path`. Không đưa khóa vào
+   biến VITE, ứng dụng Tauri hoặc Git. Dùng HTTPS khi truyền dữ liệu qua mạng.
+4. Bật webcam và micro cho phòng mới. Sau khi thí sinh đồng ý, tạo thử cảnh báo
+   bằng cách nói liên tục hơn 3 giây hoặc để điện thoại trong khung hình.
+   Mở **Chi tiết phòng** hoặc **Lịch sử thi**, chọn thí sinh, mở cảnh báo có nhãn
+   **Ảnh** hoặc **Ghi âm** rồi bấm xem hoặc nghe.
+
+Tệp nằm trong Storage theo thư mục `room_id/session_id`. PostgreSQL lưu đường dẫn
+và thông tin sự kiện. Chỉ giám thị sở hữu phòng được đọc qua API. Giới hạn 20 tệp
+mỗi phiên, dừng thu bằng chứng mới khi nhận lệnh dừng ở mức Đỏ. Chỉ tải khi xem.
+Tệp chưa tải thành công có trạng thái `pending`. Kiểm tra tên bucket, khóa,
+hạn mức Storage và nhật ký Tauri nếu trạng thái này kéo dài. Đổi cấu hình không
+tự tải lại tệp cũ. Khi hết thời gian lưu theo quy định của đơn vị, xóa thư mục
+phòng trong Storage và bản cục bộ. Xóa phòng trên dashboard chưa tự xóa tệp.
+
 ## Cấu hình và chạy (PostgreSQL / Supabase)
 
 1. Tạo project trên [Supabase](https://supabase.com/) (hoặc dùng PostgreSQL ≥14).

@@ -109,6 +109,22 @@ impl HttpFallback {
             self.evidence_stop.cancel();
         }
         let up_to_seq = json["up_to_seq"].as_u64().unwrap_or(0);
+        // Upload only files attached to our own acknowledged events, never a server-supplied path.
+        if let Some(requested) = json["upload_seqs"].as_array() {
+            let mut jobs = tokio::task::JoinSet::new();
+            for event in events.iter().filter(|e| e.seq <= up_to_seq && requested.iter().any(|n| n == &e.seq)) {
+                let endpoint = format!("{}/{}/evidence", url, event.seq);
+                let client = self.client.clone();
+                let token = self.token.clone();
+                let event = event.clone();
+                jobs.spawn(async move {
+                    if let Err(err) = upload_file(client, endpoint, token, &event).await {
+                        tracing::warn!(seq = event.seq, %err, "Evidence upload failed");
+                    }
+                });
+            }
+            while jobs.join_next().await.is_some() {}
+        }
 
         tracing::info!(
             session_id = %self.session_id,
@@ -149,4 +165,38 @@ impl HttpFallback {
         }
         Ok(())
     }
+}
+
+async fn upload_file(client: Client, url: String, token: String, event: &Event) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    let (folder, file, hash, mime, suffix) = match (event.event_type.as_str(), event.source) {
+        ("WEBCAM_DETECTED", crate::events::model::EventSource::App) =>
+            ("webcam-evidence", "image_path", "image_sha256", "image/jpeg", ".jpg"),
+        ("AUDIO_SPEECH_DETECTED", crate::events::model::EventSource::Audio)
+            if event.payload["upload_evidence"] == true =>
+            ("audio-clips", "clip_path", "clip_sha256", "audio/wav", ".wav"),
+        _ => anyhow::bail!("Unsupported evidence"),
+    };
+    let name = event.payload[file].as_str().unwrap_or_default();
+    anyhow::ensure!(name.strip_suffix(suffix).is_some_and(|s| !s.is_empty() &&
+        s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_')));
+    let path = dirs_next::data_local_dir().ok_or_else(|| anyhow::anyhow!("Missing data directory"))?
+        .join("ProctorApp/data").join(folder).join(name);
+    let meta = tokio::fs::symlink_metadata(&path).await?;
+    anyhow::ensure!(meta.is_file() && meta.len() <= 1_048_576);
+    let bytes = tokio::fs::read(&path).await?;
+    anyhow::ensure!(event.payload[hash] == hex::encode(Sha256::digest(&bytes)));
+    for attempt in 0..2 {
+        let reply = client.put(&url).bearer_auth(&token).header("Content-Type", mime)
+            .body(bytes.clone()).send().await.and_then(|r| r.error_for_status());
+        match reply {
+            Ok(_) => {
+                if suffix == ".jpg" { let _ = tokio::fs::remove_file(&path).await; }
+                return Ok(());
+            }
+            Err(err) if attempt == 1 || err.status().is_some_and(|s| s.is_client_error()) => return Err(err.into()),
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(300)).await,
+        }
+    }
+    Ok(())
 }

@@ -44,6 +44,7 @@ pub async fn run_detector(
     cancel: CancellationToken,
     meter: &super::Meter,
     evidence_stop: CancellationToken,
+    upload_evidence: bool,
 ) -> Result<()> {
     // Load VAD model
     let mut vad = SileroVAD::load()?;
@@ -132,7 +133,7 @@ pub async fn run_detector(
                     "local"
                 };
                 let id =
-                    generate_violation_event(&bus, &segment, duration, clip, start, now, status)
+                    generate_violation_event(&bus, &segment, duration, clip, start, now, status, upload_evidence)
                         .await?;
                 active = Some((id, duration, now));
                 segments.clear();
@@ -181,6 +182,7 @@ async fn generate_violation_event(
     recording_start_ms: u64,
     current_ms: u64,
     status: &str,
+    upload_evidence: bool,
 ) -> Result<String> {
     let clip_id = format!("c_{}", Uuid::now_v7().simple());
     // A local disk error must never stop VAD or suppress the event.
@@ -224,6 +226,7 @@ async fn generate_violation_event(
                 "threshold": SPEECH_THRESHOLD,
             },
             "clip_sha256": file.as_ref().map(|f| &f.1),
+            "upload_evidence": upload_evidence && file.is_some(),
             "evidence_status": if status == "local" && file.is_none() { "failed" } else { status },
             "clip_range_ms": [recording_start_ms, current_ms],
             "clip_path": file.as_ref().map(|f| &f.0),

@@ -24,6 +24,7 @@ test('startup upgrades legacy tables separately, recovers from deadlock and skip
   t.after(() => db.close())
   await db.exec(`
     CREATE TABLE exam_rooms (id int);
+    CREATE TABLE tauri_events (seq int);
     CREATE TABLE tauri_sessions (id int, started_at timestamptz, start_requested boolean);
     INSERT INTO tauri_sessions VALUES (1, now(), false), (2, null, true), (3, null, false);
     CREATE TABLE score_runs (id int);
