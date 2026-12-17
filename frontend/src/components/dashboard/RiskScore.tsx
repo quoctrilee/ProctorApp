@@ -43,11 +43,10 @@ export function ScoreTag({ score }: { score?: Score }) {
   </div>
 }
 
-export function Quality({ score }: { score?: Score }) {
-  if (!score) return <>—</>
+function Quality({ score }: { score: Score }) {
   const { label, coverage, warnings } = score.data_quality
   return <span title={warnings.join(' · ')}>
-    {qualities[label]} {coverage !== null && (Math.floor(coverage * 10) / 10) + '%'}{warnings.length > 0 && ' ⚠'}
+    {coverage === null ? qualities[label] : (Math.floor(coverage * 10) / 10).toLocaleString('vi-VN') + '% (' + qualities[label] + ')'}
   </span>
 }
 
@@ -72,7 +71,7 @@ function Breakdown({ score }: { score: Score }) {
       {score.webcam_discount + score.ai_discount > 0 &&
         <p className="mt-2 text-xs text-amber-800">Lần chấm cũ đã trừ {score.webcam_discount + score.ai_discount} điểm theo trần nhóm.</p>}
     </div>}
-    <p>Chất lượng dữ liệu · <Quality score={score} /></p>
+    <p>Tỷ lệ thời gian có dữ liệu giám sát · <Quality score={score} /></p>
     {quality.warnings.map(text => <p className="text-amber-800" key={text}>{text}</p>)}
     {quality.gaps.length > 0 && <details>
       <summary className="cursor-pointer">{quality.gaps.length} khoảng gián đoạn giám sát</summary>
@@ -135,7 +134,7 @@ function Review({ sessionId, runId }: { sessionId: string; runId: string }) {
     <details>
       <summary className="cursor-pointer font-medium">Lịch sử chấm ({runs.length})</summary>
       {runs.map(run => <details key={run.id} className="mt-2 rounded-md border p-3">
-        <summary className="cursor-pointer">{new Date(run.createdAt).toLocaleString('vi-VN')} · {run.created_by ? 'Chấm lại' : 'Tự động'} · {run.result.total_score} điểm {run.id === runId && ' · Hiện tại'}</summary>
+        <summary className="cursor-pointer">{new Date(run.createdAt).toLocaleString('vi-VN')} · {run.created_by ? 'Giám thị' : 'Tự động'} · {run.result.total_score} điểm {run.id === runId && ' · Hiện tại'}</summary>
         <Breakdown score={run.result} />
         {run.decision && <p>{outcomes[run.decision.outcome]} · {run.decision.note}</p>}
 

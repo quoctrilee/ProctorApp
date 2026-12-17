@@ -141,7 +141,7 @@ export default function ViolationLog({ id, seq, score }: {id:string; seq:number;
         </li>)}
       </ul> : <p className="text-slate-500">{score ? 'Chưa có tín hiệu tính điểm.' : 'Phiên chưa có điểm.'}</p>}
       {score && score.ai_discount + score.webcam_discount > 0 &&
-        <p className="text-xs text-amber-800">Lần chấm cũ đã trừ {score.ai_discount + score.webcam_discount} điểm theo trần nhóm. Chấm lại để áp dụng luật mới.</p>}
+        <p className="text-xs text-amber-800">Lần chấm cũ đã trừ {score.ai_discount + score.webcam_discount} điểm theo trần nhóm.</p>}
       {score && <p className="flex justify-between px-3 font-semibold tabular-nums">
         <span>Tổng điểm rà soát</span><span>{score.total_score} đ</span>
       </p>}

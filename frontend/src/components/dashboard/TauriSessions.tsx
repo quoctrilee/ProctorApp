@@ -1,13 +1,13 @@
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/useAuthStore'
-import { Quality, RiskDetail, ScoreTag, type Score } from './RiskScore'
-import RiskSettings from './RiskSettings'
-import { Fragment, useEffect, useState, useRef } from 'react'
+import { RiskDetail, ScoreTag, type Score } from './RiskScore'
+import { Fragment, useEffect, useState, useRef, type ReactNode } from 'react'
 import { isAxiosError } from 'axios'
 import { Button } from '@/components/ui/button'
 import { ChevronDown, Users, Search } from 'lucide-react'
 import ViolationLog from './ViolationLog'
 import { Input } from '@/components/ui/input'
+import { useTableColumns, type Column } from '@/components/ui/useTableColumns'
 import api from '@/lib/axios'
 
 const endpoint = '/v1/teacher/sessions'
@@ -25,6 +25,9 @@ interface Session {
   exam_title: string
   started_at?: string
   ended_at?: string
+  admission: 'approved' | 'blocked'
+  device_label?: string
+  start_requested: boolean
   state: keyof typeof states
   connection_status: 'ONLINE' | 'OFFLINE'
   risk_score?: Score
@@ -43,7 +46,73 @@ function errorMessage(error: unknown) {
     'Không thể tải dữ liệu giám sát. Vui lòng thử lại.'
 }
 
-function SessionDetail({ session, refresh }: { session: Session; refresh: () => void }) {
+const levels = ['Xanh', 'Vàng', 'Đỏ']
+
+function waiting(session: Session) {
+  return session.admission !== 'blocked' && !session.started_at && !session.start_requested &&
+    ['JOINED','READY'].includes(session.state)
+}
+
+const columns: Column<Session>[] = [
+  { label: 'Thí sinh', value: s => s.student_name, className: 'xl:w-[19%] xl:pl-5!' },
+  { label: 'Mã số', value: s => s.student_id, className: 'xl:w-[12%]' },
+  { label: 'Trạng thái', value: s => states[s.state], options: Object.values(states), className: 'xl:w-[14%]' },
+  { label: 'Thiết bị', value: s => s.device_label ?? null,
+    text: s => [s.device_label, s.admission === 'blocked' ? 'Đã chặn' : ''].join(' '), className: 'xl:w-[14%]' },
+  { label: 'Cảnh báo', value: countAlerts, className: 'xl:w-[12%]' },
+  { label: 'Rà soát · Điểm', value: s => s.risk_score?.total_score ?? null,
+    text: s => s.risk_score ? levels[s.risk_score.level] + ' ' + s.risk_score.total_score : 'Chưa chấm' },
+]
+
+const historyColumns: Column<Session>[] = [
+  { label: 'Thí sinh', value: s => s.student_name, className: 'xl:w-[26%] xl:pl-5!' },
+  { label: 'Phòng thi', value: s => s.exam_title, className: 'xl:w-[20%]' },
+  { label: 'Cảnh báo', value: countAlerts, className: 'xl:w-[14%]' },
+  { label: 'Rà soát · Điểm', value: s => s.risk_score?.total_score ?? null, className: 'xl:w-[20%]' },
+  { label: 'Kết thúc', value: s => s.ended_at ? Date.parse(s.ended_at) : null },
+]
+
+function useDeviceAction(refresh: () => void) {
+  const [busy, setBusy] = useState<string>()
+  async function toggleBlock(item: Session) {
+    const blocked = item.admission === 'blocked'
+    const device = item.device_label ?? item.student_id
+    if (!blocked && !window.confirm(
+      'Chặn máy ' + device + ' của ' + item.student_name + ' trong phòng này?\n\n' +
+      (item.started_at
+        ? 'Phiên thi sẽ kết thúc khi máy nhận lệnh. Bỏ chặn sau đó cũng không cấp thêm lượt thi.'
+        : 'Máy sẽ rời phòng chờ khi nhận lệnh và chỉ có thể đăng ký lại sau khi được bỏ chặn.')
+    )) return
+    setBusy(item.id)
+    try {
+      const action = blocked ? 'unblock' : 'block'
+      await api.post(endpoint + '/' + item.id + '/' + action)
+      toast.success((blocked ? 'Đã bỏ chặn máy ' : 'Đã chặn máy ') + device +
+        (blocked && item.started_at ? '. Máy đã dùng lượt thi trong phòng này.' : ''))
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      refresh()
+      setBusy(undefined)
+    }
+  }
+
+  return (item: Session) => {
+    const blocked = item.admission === 'blocked'
+    if (!blocked && (item.state === 'FINISHING' || item.state === 'FINISHED')) return null
+    const label = blocked ? 'Bỏ chặn' : 'Chặn máy'
+    return <Button type="button" variant="outline" disabled={!!busy}
+      className={blocked ? '' : 'border-rose-300 bg-rose-50 font-semibold text-rose-800 hover:bg-rose-100 hover:text-rose-900'}
+      aria-label={label + ' của ' + item.student_name} onClick={event => {
+        event.stopPropagation()
+        void toggleBlock(item)
+      }}>{busy === item.id ? 'Đang xử lý…' : label}</Button>
+  }
+}
+
+function SessionDetail({ session, refresh, deviceAction }: {
+  session: Session; refresh: () => void; deviceAction: ReactNode
+}) {
   const [tab, setTab] = useState('alerts')
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState(false)
@@ -65,7 +134,7 @@ function SessionDetail({ session, refresh }: { session: Session; refresh: () => 
   }
 
   const finished = session.state === 'FINISHED'
-  const ending = session.state === 'FINISHING'
+  const ending = session.state === 'FINISHING' || session.admission === 'blocked'
   const online = session.connection_status === 'ONLINE'
 
   return (
@@ -88,14 +157,15 @@ function SessionDetail({ session, refresh }: { session: Session; refresh: () => 
       </div>
       {tab === 'actions' && !finished && (
         <div className="flex flex-wrap gap-2">
-          <Button disabled={pending || !online || session.state !== 'READY'} onClick={() => void send('start-exam')}>
+          {!session.started_at && !session.start_requested && <Button disabled={pending || !online || session.state !== 'READY' || ending} onClick={() => void send('start-exam')}>
             Bắt đầu thi
-          </Button>
+          </Button>}
           <Button variant="destructive" disabled={pending || ending} onClick={() => {
             if (window.confirm(`Kết thúc phiên thi của ${session.student_name}?`)) void send('end')
           }}>
             Kết thúc phiên
           </Button>
+          {deviceAction}
           <Input className="max-w-xs" aria-label="Nội dung thông báo" placeholder="Thông báo cho thí sinh"
             value={message} maxLength={1000} onChange={(event) => setMessage(event.target.value)} />
           <Button variant="outline" disabled={pending || ending || !message.trim()}
@@ -111,7 +181,9 @@ function SessionDetail({ session, refresh }: { session: Session; refresh: () => 
   )
 }
 
-export default function TauriSessions({ roomId, finished = false }: { roomId?: string; finished?: boolean }) {
+export default function TauriSessions({ roomId, roomStatus, finished = false }: {
+  roomId?: string; roomStatus?: 'pending' | 'active' | 'ended'; finished?: boolean
+}) {
   const [sessions, setSessions] = useState<Session[]>([])
   const [selected, setSelected] = useState('')
   const [error, setError] = useState('')
@@ -121,7 +193,6 @@ export default function TauriSessions({ roomId, finished = false }: { roomId?: s
   const [queue, setQueue] = useState('')
   const [filter, setFilter] = useState('')
   const [quality, setQuality] = useState('')
-  const [state, setState] = useState('')
   const [live, setLive] = useState(false)
   const [limit, setLimit] = useState(100)
   const prior = useRef(new Map<string, Score | undefined>())
@@ -221,18 +292,22 @@ export default function TauriSessions({ roomId, finished = false }: { roomId?: s
 
   const normalized = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replaceAll('đ','d')
   const term = normalized(search.trim())
-  const rows = sessions.filter(item => {
+  const ordered = [...sessions].sort((a,b) => Number(waiting(b)) - Number(waiting(a)) ||
+    ((b.risk_score?.level ?? -1) - (a.risk_score?.level ?? -1)) ||
+    ((b.risk_score?.total_score ?? 0) - (a.risk_score?.total_score ?? 0)))
+  const filtered = finished ? ordered.filter(item => {
     const score = item.risk_score
-    return (!term || normalized(item.student_name + ' ' + item.student_id + (finished ? ' ' + item.code + ' ' + item.exam_title : '')).includes(term)) &&
+    return (!term || normalized([item.student_name,item.student_id,item.code,item.exam_title].join(' ')).includes(term)) &&
       (!filter || String(score?.level) === filter) &&
       (!queue || score?.queue === queue || (queue === 'alerts' && countAlerts(item) > 0)) &&
-      (!quality || score?.data_quality.label === quality) && (!state || state === item.state)
-  }).sort((a,b) => ((b.risk_score?.level ?? -1) - (a.risk_score?.level ?? -1)) ||
-    ((b.risk_score?.total_score ?? 0) - (a.risk_score?.total_score ?? 0)))
+      (!quality || score?.data_quality.label === quality)
+  }) : ordered
+  const table = useTableColumns(filtered, finished ? historyColumns : columns, { filterable: !finished })
+  const { rows } = table
   const visible = rows.slice(0,limit)
-  const session = visible.find(item => item.id === selected)
-  const completed = session?.state === 'FINISHED' && session.started_at ? selected : ''
   const refresh = () => setRevision(n => n+1)
+  const showActions = !finished && roomStatus !== 'ended'
+  const deviceActionFor = useDeviceAction(refresh)
   const selectClass = 'h-9 max-w-full rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700'
   const levels = [
     {key:'',label:'Tất cả',color:'bg-violet-600', count:sessions.length},
@@ -242,10 +317,6 @@ export default function TauriSessions({ roomId, finished = false }: { roomId?: s
   ]
 
   return <div className="min-w-0 space-y-4">
-    {roomId && sessions.some(item => item.state === 'FINISHED' && !!item.started_at) && <div className="rounded-lg bg-white">
-      <RiskSettings key={completed} roomId={roomId} selected={completed}
-        refresh={refresh}/>
-    </div>}
     <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="space-y-4 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -258,6 +329,7 @@ export default function TauriSessions({ roomId, finished = false }: { roomId?: s
             {live ? 'Điểm trực tiếp' : 'Cập nhật mỗi 3 giây'}
           </span>}
         </div>
+        {finished && <>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div role="group" aria-label="Lọc theo mức rà soát" className="flex flex-wrap gap-1">
             {levels.map(item => <button key={item.key} type="button" aria-pressed={filter===item.key}
@@ -270,7 +342,7 @@ export default function TauriSessions({ roomId, finished = false }: { roomId?: s
           <label className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg border border-slate-200 px-3 focus-within:ring-2 focus-within:ring-violet-200 sm:w-72">
             <Search className="size-4 shrink-0 text-slate-400"/>
             <input value={search} onChange={e=>setSearch(e.target.value)} type="search" aria-label="Tìm thí sinh" className="min-w-0 flex-1 text-sm outline-none"
-              placeholder={finished ? 'Tên, mã thí sinh hoặc phòng' : 'Tìm tên hoặc mã thí sinh'}/>
+              placeholder="Tên, mã thí sinh hoặc phòng"/>
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -280,74 +352,78 @@ export default function TauriSessions({ roomId, finished = false }: { roomId?: s
             <option value="sample">Lấy mẫu ngẫu nhiên</option>
             <option value="technical">Kiểm tra dữ liệu</option>
           </select>
-          {!finished && <select className={selectClass} aria-label="Trạng thái thi" value={state} onChange={e=>setState(e.target.value)}>
-            <option value="">Mọi trạng thái</option>
-            {Object.entries(states).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-          </select>}
           <select className={selectClass} aria-label="Chất lượng dữ liệu" value={quality} onChange={e=>setQuality(e.target.value)}>
             <option value="">Mọi chất lượng dữ liệu</option><option value="good">Tốt</option>
             <option value="fair">Trung bình</option><option value="poor">Kém</option><option value="unknown">Chưa xác định</option>
           </select>
-          {(term || filter || queue || state || quality) && <Button size="sm" variant="ghost" onClick={()=>{
-            setSearch(''); setFilter(''); setQueue(''); setState(''); setQuality('')
+          {(term || filter || queue || quality) && <Button size="sm" variant="ghost" onClick={()=>{
+            setSearch(''); setFilter(''); setQueue(''); setQuality('')
           }}>Xóa bộ lọc</Button>}
           <span className="text-xs text-slate-500 xl:ml-auto">Bấm tên thí sinh để xem vi phạm</span>
         </div>
+        </>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
       {loading && <p className="p-5 text-sm" role="status">Đang tải danh sách…</p>}
       {!loading && !error && !rows.length && <p className="border-t px-4 py-12 text-center text-sm text-slate-500">
         {sessions.length ? 'Không tìm thấy thí sinh phù hợp.' : finished ? 'Chưa có phiên thi đã kết thúc.' : 'Chưa có thí sinh tham gia phòng thi.'}
       </p>}
-      {!!visible.length && <table className="block w-full text-left text-sm lg:table lg:table-fixed">
-        <thead className="hidden border-y border-slate-200 bg-slate-50 text-xs text-slate-600 lg:table-header-group">
-          <tr className="[&>th]:px-2 [&>th]:py-3 [&>th]:font-medium">
-            <th className="w-[28%] pl-5!" scope="col">Thí sinh</th>
-            <th className="w-[18%]" scope="col">{finished ? 'Phòng thi' : 'Trạng thái'}</th>
-            <th className="w-[15%] text-center" scope="col">Cảnh báo</th>
-            <th className="w-[21%]" scope="col">Rà soát · Điểm</th>
-            <th scope="col">{finished ? 'Kết thúc' : 'Dữ liệu'}</th>
+      {!!(finished ? visible.length : sessions.length) && <table className="block w-full text-left text-sm xl:table xl:table-fixed">
+        <thead className="block border-y border-slate-200 bg-slate-50 text-xs text-slate-600 xl:table-header-group">
+          <tr className="flex flex-wrap px-2 xl:table-row [&>th]:px-2 [&>th]:py-2 [&>th]:font-medium">
+            {table.headers}
+            {showActions && <th scope="col" className="hidden text-center xl:table-cell xl:w-32">Thao tác</th>}
           </tr>
         </thead>
-        <tbody className="block lg:table-row-group">
+        <tbody className="block xl:table-row-group">
           {visible.map(item => {
             const expanded = selected === item.id
             const serious = (item.event_counts.critical ?? 0) + (item.event_counts.high ?? 0)
             const alerts = countAlerts(item)
             const toggle = () => setSelected(expanded ? '' : item.id)
             const online = item.connection_status === 'ONLINE'
+            const deviceAction = showActions ? deviceActionFor(item) : null
             return <Fragment key={item.id}>
-              <tr onClick={toggle} className={'grid cursor-pointer grid-cols-2 items-center gap-3 border-t border-slate-100 p-4 transition-colors lg:table-row lg:p-0 lg:[&>td]:px-2 lg:[&>td]:py-4 '+
+              <tr onClick={toggle} className={'grid cursor-pointer grid-cols-2 items-center gap-3 border-t border-slate-100 p-4 transition-colors xl:table-row xl:p-0 xl:[&>td]:px-2 xl:[&>td]:py-4 '+
                 (expanded ? 'bg-violet-50' : 'hover:bg-slate-50')}>
-                <th scope="row" className="col-span-2 pr-2 font-normal lg:py-4 lg:pl-5">
+                <th scope="row" className={'min-w-0 pr-2 font-normal xl:py-4 xl:pl-5 ' + (deviceAction ? '' : 'col-span-2')}>
                   <button type="button" className="flex w-full cursor-pointer items-center gap-2 text-left font-semibold hover:text-violet-700"
                     aria-label={'Nhật ký của ' + item.student_name} aria-expanded={expanded} aria-controls={expanded ? 'detail-'+item.id : undefined}>
                     <ChevronDown className={'size-4 shrink-0 transition-transform '+(expanded ? 'text-violet-700':'-rotate-90 text-slate-400')}/>
                     <span className="min-w-0 break-words">
                       <span className={expanded ? 'text-violet-800':''}>{item.student_name}</span>
-                      <span className="mt-0.5 block text-xs font-normal text-slate-500">{item.student_id}</span>
+                      {finished && <span className="mt-0.5 block text-xs font-normal text-slate-500">{item.student_id}</span>}
+                      {finished && item.admission === 'blocked' && <span className="block text-xs text-rose-700">Đã chặn máy</span>}
                     </span>
                   </button>
                 </th>
+                {!finished && <td className="break-words text-slate-600"><span className="xl:hidden">Mã số · </span>{item.student_id}</td>}
                 <td className="break-words">
                   {finished ? <>{item.exam_title}<span className="block text-xs text-slate-500">{item.code}</span></> :
                     <>{states[item.state]}{item.state !== 'FINISHED' && <span className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
                       <span className={'size-1.5 rounded-full '+(online ? 'bg-emerald-500':'bg-slate-400')}/>{online ? 'Trực tuyến':'Ngoại tuyến'}
                     </span>}</>}
                 </td>
-                <td className="tabular-nums lg:text-center">
+                {!finished && <td className="text-xs text-slate-600">
+                  <span className="xl:hidden">Thiết bị · </span><span className="font-mono">{item.device_label ?? '—'}</span>
+                  {item.admission === 'blocked' && <span className="block font-medium text-rose-700">Đã chặn</span>}
+                </td>}
+                <td className="tabular-nums xl:text-center">
                   <span className={'font-semibold '+(alerts ? 'text-amber-800':'text-slate-400')}>{alerts}</span>
-                  <span className="text-xs lg:hidden"> cảnh báo</span>
+                  <span className="text-xs xl:hidden"> cảnh báo</span>
                   {!!serious && <span className="block text-xs font-medium text-rose-700">{serious} nghiêm trọng</span>}
                 </td>
-                <td><ScoreTag score={item.risk_score}/></td>
-                <td className="pr-4 text-xs text-slate-600">{finished
-                  ? (item.ended_at ? new Date(item.ended_at).toLocaleString('vi-VN') : '—')
-                  : <><span className="lg:hidden">Dữ liệu · </span><Quality score={item.risk_score}/></>}</td>
+                <td className={finished ? '' : 'col-span-2'}><ScoreTag score={item.risk_score}/></td>
+                {finished && <td className="pr-4 text-xs text-slate-600">
+                  {item.ended_at ? new Date(item.ended_at).toLocaleString('vi-VN') : '—'}
+                </td>}
+                {showActions && <td className={'text-right xl:table-cell xl:text-center ' + (deviceAction ? 'col-start-2 row-start-1' : 'hidden')}>
+                  {deviceAction}
+                </td>}
               </tr>
-              {expanded && <tr id={'detail-'+item.id} className="block lg:table-row">
-                <td colSpan={5} className="block border-y border-violet-100 bg-slate-50/80 p-3 sm:p-5 lg:table-cell">
-                  <SessionDetail session={item} refresh={refresh}/>
+              {expanded && <tr id={'detail-'+item.id} className="block xl:table-row">
+                <td colSpan={table.headers.length + Number(showActions)} className="block border-y border-violet-100 bg-slate-50/80 p-3 sm:p-5 xl:table-cell">
+                  <SessionDetail session={item} refresh={refresh} deviceAction={deviceAction}/>
                 </td>
               </tr>}
             </Fragment>

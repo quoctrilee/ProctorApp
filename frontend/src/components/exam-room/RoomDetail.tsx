@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { isAxiosError } from 'axios'
 import { Button } from '@/components/ui/button'
-import { ArrowLeft, Copy, Play, Square, Pencil, ExternalLink } from 'lucide-react'
+import { ArrowLeft, Copy, Play, Pencil, ExternalLink } from 'lucide-react'
 import { toast } from 'sonner'
 import CreateExamRoomDialog from '@/components/dashboard/CreateExamRoomDialog'
 import TauriSessions from '@/components/dashboard/TauriSessions'
@@ -86,7 +86,7 @@ export default function RoomDetail() {
               <Button disabled={busy || !hasPolicy || !room.exam_url} onClick={() => void change('start')}><Play/>Bắt đầu phòng</Button>
             </>}
             {room.status !== 'ended' && <Button disabled={busy} variant="outline" className="border-rose-200 text-rose-700 hover:bg-rose-50"
-              onClick={() => void change('end')}><Square/>Kết thúc phòng</Button>}
+              onClick={() => void change('end')}>Kết thúc phòng</Button>}
           </div>
         </header>
         <details className="rounded-xl border border-slate-200 bg-white p-4">
@@ -98,7 +98,7 @@ export default function RoomDetail() {
             </div>}
           </div>
         </details>
-        <TauriSessions key={room.id + room.status} roomId={String(room.id)} />
+        <TauriSessions key={room.id} roomId={String(room.id)} roomStatus={room.status} />
         {editing && <CreateExamRoomDialog open room={room} onClose={() => setEditing(false)} onCreated={() => setRevision(value => value + 1)} />}
       </>}
     </div>
