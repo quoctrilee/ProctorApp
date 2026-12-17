@@ -80,7 +80,7 @@ const vi = {
   summary: {
     title: "Kết thúc phiên thi",
     duration: "Thời lượng",
-    events: "Sự kiện",
+    warnings: "Số cảnh báo",
     syncStatus: "Trạng thái đồng bộ",
     synced: "Đã gửi hết",
     pending: "Còn {count} sự kiện, đang gửi...",

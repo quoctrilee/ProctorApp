@@ -45,6 +45,7 @@ rubato = "5.1"
 hound = "3.5"
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 webview2-com = "0.39"
 windows = { version = "0.58", features = [
   "Devices_Enumeration",

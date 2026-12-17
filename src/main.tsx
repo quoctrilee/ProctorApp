@@ -5,13 +5,15 @@ import App from "./App";
 import { initStore } from "./store";
 import "./index.css";
 
-// The isolated camera view only has access to its frame command.
-if (window.location.hash !== "#/webcam-preview") initStore().catch(console.error);
-
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+const render = () => ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <HashRouter>
       <App />
     </HashRouter>
   </React.StrictMode>,
 );
+
+// Subscribe before the HUD requests its snapshot to avoid losing early events.
+// The isolated camera view only has access to its frame command.
+if (window.location.hash === "#/webcam-preview") render();
+else void initStore().catch(console.error).then(render);

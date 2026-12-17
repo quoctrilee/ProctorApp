@@ -5,6 +5,7 @@ import vi from "@/i18n/vi";
 
 interface RawSnapshot {
   session_id: string;
+  warning_count: number;
   state: string;
   exam?: { title?: string; ends_at?: number | null };
   student?: { id?: string; name?: string };
@@ -98,7 +99,7 @@ function Hud() {
             state: (snap.state as "IN_PROGRESS") ?? "IN_PROGRESS",
             endsAt: snap.exam?.ends_at ? snap.exam.ends_at - (snap.clock_offset_ms ?? 0) : null,
             startedAt: snap.started_at ?? Date.now(),
-          });
+          }, snap.warning_count);
         }
       })
       .catch(() => {});

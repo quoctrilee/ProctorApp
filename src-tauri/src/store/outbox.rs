@@ -162,6 +162,50 @@ pub fn mark_sent(conn: &Connection, session_id: &str, up_to_seq: u64) -> AppResu
     Ok(count as u64)
 }
 
+/// Restore alerts once at join. The server already counted events through its
+/// last_seq, even if their acknowledgement never reached this machine.
+pub fn initial_warning_count(
+    conn: &Connection,
+    session_id: &str,
+    server_seq: u64,
+    counts: &serde_json::Value,
+) -> AppResult<u64> {
+    let (confirmed, after) = if counts.is_object() {
+        let total = ["low", "medium", "warning", "high", "critical"]
+            .iter()
+            .filter_map(|level| counts.get(*level)?.as_u64())
+            .sum::<u64>();
+        (total, server_seq)
+    } else {
+        // Older servers omit event_counts. Use the full local journal.
+        (0, 0)
+    };
+    let local: u64 = conn.query_row(
+        "SELECT COUNT(*) FROM event_outbox WHERE session_id = ?1 AND seq > ?2 AND severity <> 'info'",
+        params![session_id, after],
+        |row| row.get(0),
+    )?;
+    Ok(confirmed + local)
+}
+
+#[cfg(test)]
+#[test]
+fn warning_totals_exclude_info_and_never_recount_acknowledged_rows() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("
+        CREATE TABLE event_outbox (session_id TEXT, seq INTEGER, severity TEXT);
+        INSERT INTO event_outbox VALUES
+            ('s', 1, 'info'), ('s', 2, 'warning'), ('s', 3, 'low'), ('s', 4, 'medium'),
+            ('s', 5, 'high'), ('s', 6, 'critical'), ('s', 7, 'info'), ('other', 8, 'warning');
+    ").unwrap();
+    let counts = serde_json::json!({
+        "info": 100, "low": 1, "medium": 2, "warning": 3, "high": 4, "critical": 5
+    });
+    assert_eq!(initial_warning_count(&db, "s", 5, &counts).unwrap(), 16);
+    assert_eq!(initial_warning_count(&db, "s", 7, &counts).unwrap(), 15);
+    assert_eq!(initial_warning_count(&db, "s", 7, &serde_json::Value::Null).unwrap(), 5);
+}
+
 /// Count pending events for a session.
 pub fn count_pending(conn: &Connection, session_id: &str) -> AppResult<u64> {
     let count: i64 = conn.query_row(

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import type { Severity } from "@/bindings/Severity";
 
 export interface SessionInfo {
   sessionId: string;
@@ -20,9 +21,10 @@ export interface SyncStatus {
 }
 
 export interface EventSummary {
+  sessionId: string;
   seq: number;
   type: string;
-  severity: "info" | "warning" | "critical";
+  severity: Severity;
   ts: number;
 }
 
@@ -39,18 +41,17 @@ interface AppState {
   serverBaseUrl: string;
   session: SessionInfo | null;
   sessionState: SessionInfo["state"];
-  setSession: (session: SessionInfo | null) => void;
+  setSession: (session: SessionInfo | null, warningCount?: number) => void;
   setSessionState: (state: SessionInfo["state"]) => void;
   resetSession: () => void;
   syncStatus: SyncStatus;
   setSyncStatus: (status: SyncStatus) => void;
   recentEvents: EventSummary[];
-  addEvent: (event: EventSummary) => void;
+  addEvent: (event: EventSummary, warningCount: number) => void;
   notices: HudNotice[];
   addNotice: (notice: HudNotice) => void;
   removeNotice: (id: string) => void;
   warningCount: number;
-  criticalCount: number;
   setAppInfo: (info: { appVersion: string; devMode: boolean; serverBaseUrl: string }) => void;
 }
 
@@ -60,7 +61,16 @@ export const useAppStore = create<AppState>((set) => ({
   serverBaseUrl: "http://127.0.0.1:5001",
   session: null,
   sessionState: "IDLE",
-  setSession: (session) => set({ session, sessionState: session?.state ?? "IDLE" }),
+  setSession: (session, warningCount = 0) => set((state) => {
+    const currentId = state.session?.sessionId ?? state.recentEvents[0]?.sessionId;
+    const sameSession = session && session.sessionId === currentId;
+    return {
+      session,
+      sessionState: session?.state ?? "IDLE",
+      recentEvents: sameSession ? state.recentEvents : [],
+      warningCount: sameSession ? Math.max(state.warningCount, warningCount) : warningCount,
+    };
+  }),
   setSessionState: (sessionState) =>
     set((s) => ({
       sessionState,
@@ -74,27 +84,27 @@ export const useAppStore = create<AppState>((set) => ({
       recentEvents: [],
       notices: [],
       warningCount: 0,
-      criticalCount: 0,
     }),
   syncStatus: { connection: "offline", pending: 0, lastAckAt: null, lastError: null },
   setSyncStatus: (syncStatus) => set({ syncStatus }),
   recentEvents: [],
-  addEvent: (event) =>
-  set((state) => {
-    if (state.recentEvents.some((e) => e.seq === event.seq)) return state;
-    return {
-      recentEvents: [...state.recentEvents.slice(-99), event],
-      warningCount: state.warningCount + (event.severity === "warning" ? 1 : 0),
-      criticalCount: state.criticalCount + (event.severity === "critical" ? 1 : 0),
-    };
-  }),
+  addEvent: (event, warningCount) =>
+    set((state) => {
+      if (state.session && state.session.sessionId !== event.sessionId) return state;
+      const recent = state.recentEvents[0]?.sessionId === event.sessionId ? state.recentEvents : [];
+      if (recent.some((e) => e.seq === event.seq)) return state;
+      return {
+        recentEvents: [...recent.slice(-99), event],
+        // Both webviews receive the same cumulative total, even after a reload.
+        warningCount: Math.max(state.session || recent.length ? state.warningCount : 0, warningCount),
+      };
+    }),
   notices: [],
   addNotice: (notice) =>
     set((state) => ({ notices: [...state.notices.filter((n) => n.id !== notice.id), notice] })),
   removeNotice: (id) =>
     set((state) => ({ notices: state.notices.filter((n) => n.id !== id) })),
   warningCount: 0,
-  criticalCount: 0,
   setAppInfo: (info) =>
     set({ appVersion: info.appVersion, devMode: info.devMode, serverBaseUrl: info.serverBaseUrl }),
 }));
@@ -152,18 +162,21 @@ export async function initStore(): Promise<() => void> {
   // Listen to event-recorded (event pipeline output)
   try {
     const u = await listen<{
+      session_id: string;
+      warning_count: number;
       seq: number;
       event_type: string;
-      severity: string;
+      severity: Severity;
       ts: number;
     }>("event-recorded", (ev) => {
       const p = ev.payload;
       useAppStore.getState().addEvent({
+        sessionId: p.session_id,
         seq: p.seq,
         type: p.event_type,
-        severity: p.severity as EventSummary["severity"],
+        severity: p.severity,
         ts: p.ts,
-      });
+      }, p.warning_count);
     });
     unlisteners.push(u);
   } catch (error) {

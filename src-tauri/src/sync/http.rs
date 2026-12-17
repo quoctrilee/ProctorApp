@@ -22,6 +22,8 @@ pub struct DashboardMessage {
 pub struct HeartbeatReply {
     #[serde(default)]
     pub start: bool,
+    pub exam_url: Option<String>,
+    pub admission: Option<String>,
     pub capture_evidence: Option<bool>,
     pub end: bool,
     pub messages: Vec<DashboardMessage>,

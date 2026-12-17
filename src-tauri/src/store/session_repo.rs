@@ -23,6 +23,7 @@ pub struct SessionSnapshot {
     pub finish_reason: Option<String>,
     pub finish_synced: bool,
     pub last_seq: u64,
+    pub warning_count: u64,
 }
 
 /// Info shown on the Recovery screen
@@ -240,6 +241,7 @@ impl SessionRow {
             finish_reason: self.finish_reason.clone(),
             finish_synced: self.finish_synced,
             last_seq: self.last_seq,
+            warning_count: 0,
         }
     }
 }

@@ -4,4 +4,4 @@ import type { JsonValue } from "../../src-tauri/bindings/serde_json/JsonValue";
 /**
  * Data returned to the UI about the current session
  */
-export type SessionSnapshot = { session_id: string, code: string, state: string, exam: JsonValue, student: JsonValue, clock_offset_ms: bigint, joined_at: bigint, started_at: bigint | null, ended_at: bigint | null, finish_reason: string | null, finish_synced: boolean, last_seq: bigint, };
+export type SessionSnapshot = { session_id: string, code: string, state: string, exam: JsonValue, student: JsonValue, clock_offset_ms: bigint, joined_at: bigint, started_at: bigint | null, ended_at: bigint | null, finish_reason: string | null, finish_synced: boolean, last_seq: bigint, warning_count: bigint, };

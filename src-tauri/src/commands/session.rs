@@ -48,11 +48,11 @@ pub async fn preflight_run(app: tauri::AppHandle, state: State<'_, AppState>) ->
 }
 
 /// Start the exam (transition Ready -> InProgress) and open unified fullscreen exam window
-pub async fn perform_start(app_handle: &tauri::AppHandle, session_id: &str) -> Result<(), String> {
+pub async fn perform_start(app_handle: &tauri::AppHandle, session_id: &str, exam_url: Option<String>) -> Result<(), String> {
     let state = app_handle.state::<AppState>();
     let mut lockdown = state.lockdown_manager.lock().await;
     let access = super::webcam::camera_access(app_handle, false);
-    let start = state.session_manager.start(session_id, access, |exam_url, policy, events, webcam| {
+    let start = state.session_manager.start(session_id, exam_url, access, |exam_url, policy, events, webcam| {
         let handle = crate::webview::exam_window::create_exam_window(
             app_handle, exam_url, policy, state.dev_mode, events.clone(), webcam,
         )?;
@@ -144,7 +144,11 @@ pub async fn perform_finish_for(
     crate::webview::exam_window::close_exam_windows(app_handle);
     if let Some(main) = app_handle.get_webview_window("main") {
         tracing::info!("Navigating main window to #/summary");
-        let _ = main.eval("window.location.hash = '#/summary'");
+        let _ = main.eval(if reason == "blocked" {
+            "window.location.hash = '#/summary?blocked=1'"
+        } else {
+            "window.location.hash = '#/summary'"
+        });
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();

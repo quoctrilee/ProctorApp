@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "@/store";
 import vi from "@/i18n/vi";
@@ -12,10 +12,11 @@ interface RawSyncStatus {
 }
 
 function Summary() {
+  const [params] = useSearchParams();
   const navigate = useNavigate();
   const syncStatus = useAppStore((s) => s.syncStatus);
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
-  const recentEvents = useAppStore((s) => s.recentEvents);
+  const warningCount = useAppStore((s) => s.warningCount);
   const resetSession = useAppStore((s) => s.resetSession);
   const sessionId = useAppStore((s) => s.session?.sessionId);
   const [retrying, setRetrying] = useState(false);
@@ -73,17 +74,17 @@ function Summary() {
     navigate("/");
   };
 
-  const totalEvents = recentEvents.length;
-
   return (
     <div className="flex-1 flex items-center justify-center p-8">
       <div className="w-full max-w-md space-y-6">
-        <h1 className="text-2xl font-bold text-center">{vi.summary.title}</h1>
+        <h1 className="text-2xl font-bold text-center">
+          {params.has("blocked") ? "Giám thị đã chặn máy này trong phòng thi" : vi.summary.title}
+        </h1>
 
         <div className="space-y-3">
           <div className="flex justify-between p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-            <span className="text-gray-600 dark:text-gray-400">{vi.summary.events}</span>
-            <span className="font-medium">{totalEvents}</span>
+            <span className="text-gray-600 dark:text-gray-400">{vi.summary.warnings}</span>
+            <span className="font-medium tabular-nums">{warningCount}</span>
           </div>
 
           <div className="flex justify-between p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
@@ -132,7 +133,7 @@ function Summary() {
             onClick={handleNewSession}
             className="flex-1 py-2 px-4 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 font-medium"
           >
-            Phiên thi mới
+            Vào phòng khác
           </button>
           <button
             onClick={handleExit}

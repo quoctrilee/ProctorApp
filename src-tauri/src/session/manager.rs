@@ -2,6 +2,7 @@
 // Coordinates: state machine, DB persistence, EventPipeline, SyncService
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, Notify};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
@@ -19,6 +20,30 @@ use crate::sync::service::SyncService;
 use super::policy::Policy;
 use super::preflight::PreflightReport;
 use super::state::SessionState;
+
+fn machine_id_for_room(code: &str, version: u64) -> AppResult<String> {
+    use sha2::{Digest, Sha256};
+
+    // Only the room-specific digest leaves the Windows client.
+    #[cfg(windows)]
+    if version == 2 {
+        use winreg::{enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY}, RegKey};
+        let guid: String = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(r"SOFTWARE\Microsoft\Cryptography", KEY_READ | KEY_WOW64_64KEY)
+            .and_then(|key| key.get_value("MachineGuid"))
+            .map_err(|_| AppError::Internal("Không thể đọc mã máy Windows".into()))?;
+        let guid = uuid::Uuid::parse_str(guid.trim())
+            .map_err(|_| AppError::Internal("Mã máy Windows không hợp lệ".into()))?;
+        let room = code.trim().to_uppercase();
+        return Ok(hex::encode(Sha256::digest(format!("ProctorApp:v2:{room}:{guid}"))));
+    }
+
+    // An interrupted exam created by the previous build still uses its original ID.
+    let computer = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"))
+        .map_err(|_| AppError::Internal("Không xác định được tên máy".into()))?;
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "unknown-user".into());
+    Ok(hex::encode(Sha256::digest(format!("{computer}:{user}"))))
+}
 
 /// Info returned from join (sent to UI)
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -53,6 +78,7 @@ struct ActiveSession {
     pub policy: Policy,
     pub state: SessionState,
     pub pipeline: EventPipeline,
+    warning_count: Arc<AtomicU64>,
     pub sync: SyncService,
     pub db_conn: Arc<Mutex<rusqlite::Connection>>,
     pub notify_sync: Arc<Notify>,
@@ -147,22 +173,22 @@ impl SessionManager {
         student_name: String,
         student_id: String,
         app_handle: tauri::AppHandle,
-        recovery_id: Option<&str>,
+        recovery: Option<(&str, u64)>,
     ) -> AppResult<SessionInfo> {
         let mut active = self.active.lock().await;
         if active.is_some() {
             return Err(AppError::InvalidState("A session is already active".into()));
         }
         self.config.validate_server_url()?;
-        use sha2::{Digest, Sha256};
-        let machine_source = format!(
-            "{}:{}",
-            std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown-computer".into()),
-            std::env::var("USERNAME").unwrap_or_else(|_| "unknown-user".into()),
-        );
-        let mut hasher = Sha256::new();
-        hasher.update(machine_source.as_bytes());
-        let machine_id = format!("{:x}", hasher.finalize());
+        let (recovery_id, version) = recovery.unzip();
+        // Joining rotates the server token. Keep the old token valid for pending /finish retries.
+        if self.find_recovery(Some(exam_code.trim().to_uppercase())).await?.is_some() {
+            return Err(AppError::InvalidState(
+                "Máy này đã kết thúc phiên trong phòng. Chọn “Xem phiên thi trước” để gửi lại dữ liệu.".into(),
+            ));
+        }
+        let device_version = version.unwrap_or(2);
+        let machine_id = machine_id_for_room(&exam_code, device_version)?;
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
@@ -254,6 +280,7 @@ impl SessionManager {
         let student_json = serde_json::json!({
             "id": student_id,
             "name": student_name,
+            "device_version": device_version,
         }).to_string();
 
         // Open (or create) the SQLite DB for this session
@@ -267,7 +294,7 @@ impl SessionManager {
         let db_conn = Arc::new(Mutex::new(db_conn));
 
         // Persist session to DB
-        let (initial_seq, initial_hash) = {
+        let (initial_seq, initial_hash, initial_warnings) = {
             let mut conn = db_conn.lock().await;
             let tx = conn.transaction()?;
             let server_seq = json["last_seq"].as_u64().unwrap_or(0);
@@ -307,8 +334,11 @@ impl SessionManager {
                 })?;
                 (server_seq, server_hash.to_string())
             };
+            let warnings = crate::store::outbox::initial_warning_count(
+                &tx, &session_id, server_seq, &json["event_counts"],
+            )?;
             tx.commit()?;
-            chain
+            (chain.0, chain.1, warnings)
         };
 
         let info = SessionInfo {
@@ -328,7 +358,14 @@ impl SessionManager {
         let db_for_pipeline = db_conn.clone();
         // Wire on_summary to emit "event-recorded" to the UI
         let app_handle_for_summary = app_handle.clone();
+        let warning_count = Arc::new(AtomicU64::new(initial_warnings));
+        let warnings = warning_count.clone();
+        let event_session_id = session_id.clone();
         let on_summary_cb = Arc::new(move |summary: crate::events::model::EventSummary| {
+            // Called once after a successful insert, never on sync retries.
+            if summary.severity != crate::events::model::Severity::Info {
+                warnings.fetch_add(1, Ordering::Relaxed);
+            }
             tracing::debug!(
                 seq = summary.seq,
                 event_type = %summary.event_type,
@@ -337,6 +374,8 @@ impl SessionManager {
                 "Event recorded"
             );
             let _ = app_handle_for_summary.emit("event-recorded", serde_json::json!({
+                "session_id": event_session_id,
+                "warning_count": warnings.load(Ordering::Relaxed),
                 "seq": summary.seq,
                 "event_type": summary.event_type,
                 "severity": format!("{:?}", summary.severity).to_lowercase(),
@@ -382,6 +421,7 @@ impl SessionManager {
             policy,
             state: SessionState::Joined,
             pipeline,
+            warning_count,
             sync,
             db_conn,
             notify_sync,
@@ -539,6 +579,7 @@ impl SessionManager {
     pub async fn start<T>(
         &self,
         session_id: &str,
+        exam_url: Option<String>,
         camera_access: impl std::future::Future<Output = AppResult<()>>,
         open_window: impl FnOnce(&str, &Policy, crate::monitors::EventSender, Option<Arc<Feed>>) -> AppResult<T> + Send,
     ) -> AppResult<(T, Option<tokio::time::Instant>, tokio_util::sync::CancellationToken)> {
@@ -572,6 +613,10 @@ impl SessionManager {
             return Err(AppError::PreflightFailed(id, message));
         }
         let webcam = sess.policy.webcam_enabled.then(|| Arc::new(Feed::new()));
+        // Older servers supplied the URL at join. New ones release it with the start command.
+        if let Some(url) = exam_url {
+            sess.exam_url = url;
+        }
         let window = open_window(&sess.exam_url, &sess.policy, sess.pipeline.raw_sender(), webcam.clone())?;
         {
             let conn = sess.db_conn.lock().await;
@@ -862,19 +907,27 @@ impl SessionManager {
 
     /// Get snapshot of the currently active session (used by HUD & Summary)
     pub async fn get_snapshot(&self) -> AppResult<Option<SessionSnapshot>> {
-        let (db_conn, session_id) = {
+        let (db_conn, session_id, warnings) = {
             let active = self.active.lock().await;
             match active.as_ref() {
-                Some(s) => (s.db_conn.clone(), s.session_id.clone()),
+                Some(s) => (s.db_conn.clone(), s.session_id.clone(), s.warning_count.clone()),
                 None => return Ok(None),
             }
         };
         let conn = db_conn.lock().await;
-        Ok(session_repo::get_session_by_id(&conn, &session_id)?.map(|r| r.to_snapshot()))
+        Ok(session_repo::get_session_by_id(&conn, &session_id)?.map(|r| {
+            let mut snapshot = r.to_snapshot();
+            snapshot.warning_count = warnings.load(Ordering::Relaxed);
+            snapshot
+        }))
     }
 
     /// Get recovery info if a session was interrupted (looks at all DB files in data_dir)
     pub async fn get_recovery(&self) -> AppResult<Option<RecoveryInfo>> {
+        self.find_recovery(None).await
+    }
+
+    async fn find_recovery(&self, pending_finish_room: Option<String>) -> AppResult<Option<RecoveryInfo>> {
         let data_dir = self.data_dir.clone();
         let configured_server = self.config.server_base_url.clone();
         tokio::task::spawn_blocking(move || -> AppResult<Option<RecoveryInfo>> {
@@ -900,6 +953,13 @@ impl SessionManager {
                 let Some(row) = session_repo::get_session_by_id(&conn, id)? else { continue };
                 if is_retired_mock_server(&row.server_base_url, &configured_server) {
                     continue;
+                }
+                if let Some(room) = &pending_finish_room {
+                    if row.server_base_url != configured_server || row.code.trim().to_uppercase() != *room
+                        || row.finish_reason.is_none() || row.started_at.is_none()
+                    {
+                        continue;
+                    }
                 }
                 if (row.started_at.is_none() && !matches!(row.state.as_str(), "IN_PROGRESS" | "FINISHING" | "FINISHED"))
                     || row.finish_synced
@@ -949,7 +1009,8 @@ impl SessionManager {
         let student = row.to_snapshot().student;
         let name = student["name"].as_str().unwrap_or_default().to_owned();
         let student_id = student["id"].as_str().unwrap_or_default().to_owned();
-        self.join_internal(row.code, name, student_id, app, Some(id)).await
+        let version = student["device_version"].as_u64().unwrap_or(1);
+        self.join_internal(row.code, name, student_id, app, Some((id, version))).await
     }
 
     pub async fn discard_recovery(&self, id: &str) -> AppResult<()> {
@@ -1046,6 +1107,15 @@ mod tests {
     use super::*;
     use crate::events::model::EventSummary;
 
+    #[cfg(windows)]
+    #[test]
+    fn machine_id_is_stable_within_one_room() {
+        let first = machine_id_for_room("test-A", 2).unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(first, machine_id_for_room(" TEST-a ", 2).unwrap());
+        assert_ne!(first, machine_id_for_room("TEST-B", 2).unwrap());
+    }
+
     async fn waiting_session() -> SessionManager {
         let mgr = SessionManager::new(AppConfig::default(), std::path::PathBuf::new());
         let db = db::open_db(std::path::Path::new(":memory:")).unwrap();
@@ -1059,6 +1129,7 @@ mod tests {
             policy: Policy::default(), state: SessionState::Joined,
             webcam_consent: WebcamConsent::Pending, webcam: None, monitors: None, monitor_cancel: None,
             pipeline, sync: SyncService::new(), db_conn: Arc::new(Mutex::new(db)), notify_sync,
+            warning_count: Arc::default(),
         });
         mgr
     }
@@ -1146,7 +1217,7 @@ mod tests {
         mgr.accept_webcam_policy("waiting", true, false, async { Ok(()) }).await.unwrap();
         mgr.active.lock().await.as_mut().unwrap().state = SessionState::Ready;
         let revoked = async { Err(AppError::Validation("WEBCAM_ACCESS_REQUIRED".into())) };
-        let result = mgr.start::<()>("waiting", revoked, |_, _, _, _| panic!("exam opened")).await;
+        let result = mgr.start::<()>("waiting", None, revoked, |_, _, _, _| panic!("exam opened")).await;
         assert!(matches!(result, Err(AppError::Validation(_))));
         assert_eq!(mgr.get_state().await, Some(SessionState::Joined));
         assert!(mgr.webcam_feed().await.is_none());
@@ -1157,15 +1228,17 @@ mod tests {
     async fn test_begin_finish_clears_active_session_and_marks_db() {
         let tmp_dir = std::env::temp_dir().join(format!("proctor_mgr_test_{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
-        let db_path = tmp_dir.join("sess-1.db");
+        let id = uuid::Uuid::now_v7().to_string();
+        let db_path = tmp_dir.join(format!("{id}.db"));
+        let config = AppConfig::default();
         let conn = db::open_db(&db_path).unwrap();
         session_repo::insert_session(
             &conn,
             &SessionRow {
-                id: "sess-1".into(),
+                id: id.clone(),
                 code: "DEMO-1234".into(),
                 token: "tok".into(),
-                server_base_url: "http://127.0.0.1:8787".into(),
+                server_base_url: config.server_base_url.clone(),
                 ws_url: "ws://127.0.0.1:8787/ws/v1".into(),
                 chain_seed: "seed".into(),
                 exam_json: r#"{"title":"Test","url":"http://127.0.0.1:8787/demo-exam"}"#.into(),
@@ -1184,11 +1257,12 @@ mod tests {
         )
         .unwrap();
 
+        session_repo::update_session_started(&conn, &id, 2000).unwrap();
         let db_conn = Arc::new(Mutex::new(conn));
         let notify_sync = Arc::new(Notify::new());
         let db_for_pipe = db_conn.clone();
         let pipeline = EventPipeline::start(
-            "sess-1".into(),
+            id.clone(),
             "seed".into(),
             0,
             String::new(),
@@ -1200,18 +1274,19 @@ mod tests {
             notify_sync.clone(),
         );
 
-        let mgr = SessionManager::new(AppConfig::default(), tmp_dir.clone());
+        let mgr = SessionManager::new(config, tmp_dir.clone());
         {
             let mut active = mgr.active.lock().await;
             *active = Some(ActiveSession {
                 webcam_consent: WebcamConsent::Granted,
                 webcam: Some(Arc::new(Feed::new())),
-                session_id: "sess-1".into(),
+                session_id: id.clone(),
                 token: "tok".into(),
                 exam_url: "http://127.0.0.1:8787/demo-exam".into(),
                 policy: Policy::default(),
                 state: SessionState::InProgress,
                 pipeline,
+                warning_count: Arc::default(),
                 sync: SyncService::new(),
                 db_conn: db_conn.clone(),
                 notify_sync,
@@ -1222,6 +1297,7 @@ mod tests {
 
         assert_eq!(mgr.get_state().await, Some(SessionState::InProgress));
         assert!(mgr.get_snapshot().await.unwrap().is_some());
+        assert!(mgr.find_recovery(Some("DEMO-1234".into())).await.unwrap().is_none());
 
         let mut pending = mgr.begin_finish("student_finish").await.unwrap();
         assert_eq!(mgr.get_state().await, None);
@@ -1230,14 +1306,23 @@ mod tests {
         pending.pipeline.stop_and_wait().await.unwrap();
         pending.sync.stop_and_wait().await.unwrap();
 
+        assert!(mgr.find_recovery(Some("DEMO-1234".into())).await.unwrap().is_some());
+        assert!(mgr.find_recovery(Some("OTHER".into())).await.unwrap().is_none());
         let conn_guard = db_conn.lock().await;
-        let row = session_repo::get_session_by_id(&conn_guard, "sess-1").unwrap().unwrap();
+        let row = session_repo::get_session_by_id(&conn_guard, &id).unwrap().unwrap();
         assert_eq!(row.state, "FINISHING");
         assert_eq!(row.finish_reason.as_deref(), Some("student_finish"));
-        let events = crate::store::outbox::fetch_pending(&conn_guard, "sess-1", 10).unwrap();
+        let events = crate::store::outbox::fetch_pending(&conn_guard, &id, 10).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event_type, crate::events::catalog::SESSION_ENDED);
+        assert_eq!(crate::store::outbox::initial_warning_count(
+            &conn_guard, &id, 0, &serde_json::Value::Null,
+        ).unwrap(), 0);
+        session_repo::update_session_finished(&conn_guard, &id, true).unwrap();
         drop(conn_guard);
+        assert!(mgr.find_recovery(Some("DEMO-1234".into())).await.unwrap().is_none());
+        drop(pending);
+        drop(db_conn);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

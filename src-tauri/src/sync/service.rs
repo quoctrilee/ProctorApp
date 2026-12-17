@@ -81,12 +81,13 @@ impl SyncService {
                             })).ok().map(|_| message.id)
                         }).collect();
                         if reply.end {
+                            let reason = if reply.admission.as_deref() == Some("blocked") { "blocked" } else { "teacher_end" };
                             let app = app.clone();
                             let session_id = session_id.clone();
                             tauri::async_runtime::spawn(async move {
                                 let state = app.state::<AppState>();
                                 if state.session_manager.state_for(&session_id).await.is_some() {
-                                    if let Err(error) = crate::commands::session::perform_finish_for(&app, "teacher_end", Some(&session_id)).await {
+                                    if let Err(error) = crate::commands::session::perform_finish_for(&app, reason, Some(&session_id)).await {
                                         tracing::warn!(%error, "Dashboard finish failed");
                                     }
                                 }
@@ -100,7 +101,7 @@ impl SyncService {
                             }
                         }
                         if reply.start && local_state == crate::session::state::SessionState::Ready {
-                            if let Err(error) = crate::commands::session::perform_start(&app, &session_id).await {
+                            if let Err(error) = crate::commands::session::perform_start(&app, &session_id, reply.exam_url).await {
                                 tracing::warn!(%error, "Dashboard start failed");
                             }
                         }
