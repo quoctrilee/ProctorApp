@@ -8,16 +8,16 @@ Khi cả điện thoại và tiếng nói đều được tính điểm trong c�
 
 Ví dụ, hai đợt điện thoại được 60 điểm, một đợt tiếng nói trên 5 giây được 40 điểm và một lần mất webcam ngắn được 10 điểm. Tổng là **110 điểm, mức Đỏ**. Một đợt điện thoại 30 điểm và tiếng nói 30 điểm vẫn ở mức Vàng.
 
-Các lần chấm cũ giữ nguyên điểm, mức và quyết định đã lưu. Khi chọn một thí sinh đã thi xong, **Xem trước chấm lại** mặc định chỉ xem phiên đó và hiển thị cả điểm lẫn mức trước và sau. Chỉ thao tác **Xác nhận chấm lại** mới ghi lần chấm mới.
+Các lần chấm cũ giữ nguyên điểm, mức và quyết định đã lưu. Hệ thống tự chấm khi phiên kết thúc và cập nhật nếu nhận được nhật ký gửi bù sau khi mất kết nối.
 
 ## Cách dùng
 
 Trang **Tổng quan** chỉ gọi API thống kê, gồm số liệu toàn bộ phòng của giảng viên và biểu đồ 7 ngày. Vào **Phòng thi**, chọn một phòng rồi bấm tên thí sinh để mở nhật ký ngay dưới dòng tương ứng. Bấm lại để thu gọn. Mục **Vi phạm và cảnh báo** cho phép lọc theo loại sự kiện. Mục **Điểm và rà soát** giải thích cách chấm. Với phiên đang hoạt động, dùng **Quản lý phiên** để gửi thông báo hoặc kết thúc phiên.
 
 1. Chọn **Tạo phòng thi**, nhập môn và đường dẫn, bấm **Tiếp tục · Quy tắc giám sát**. Bật hoặc tắt các chức năng áp dụng chung cho phòng. Có thể sửa khi phòng còn chờ và chưa có ai tham gia. Trong phòng, mở **Quy tắc giám sát** để xem lại. Hệ thống quản lý cấu hình chấm điểm.
-2. Khi thi, dashboard ưu tiên Đỏ, Vàng rồi Xanh. Trong cùng mức, điểm cao xếp trước. Nhấn vào bộ đếm để lọc theo mức. Mở **Xem** để xem điểm từng luật, các khoản giảm do trần, lý do thay đổi mức, gián đoạn và nhật ký. Điểm tạm tính có thể thay đổi.
-3. Sau khi thi, ghi nhận kết quả rà soát theo từng lần chấm. Mỗi lần chấm lưu một quyết định. Mục **Lịch sử chấm** hiển thị cả quyết định cũ khi chấm lại.
-4. Trong phòng, chọn một phiên đã thi xong hoặc toàn bộ phiên đã thi xong, chọn **Xem trước chấm lại**. Chỉ khi xác nhận mới tạo kết quả mới. Nếu đầu vào thay đổi, phải xem trước lại. Phiên cũ chưa có điểm không được tự động chấm hàng loạt khi nâng cấp. Có thể đưa các phiên này vào lần chấm lại.
+2. Trong phòng, bấm tiêu đề cột để đổi thứ tự hoặc dùng biểu tượng phễu để lọc. Mở tên thí sinh để xem điểm từng luật, lý do thay đổi mức, gián đoạn và nhật ký. Điểm tạm tính có thể thay đổi.
+3. Ở cột **Thiết bị**, bấm **Chặn máy** để kết thúc các phiên đang chờ hoặc đang thi trên máy đó trong phòng. Ứng dụng nhận lệnh qua heartbeat. Thao tác **Bỏ chặn** cho phép máy vào phòng trở lại và giữ lịch sử của các phiên đã thi.
+4. Sau khi thi, ghi nhận kết quả rà soát theo từng lần chấm. Mỗi lần chấm lưu một quyết định. Mục **Lịch sử chấm** hiển thị các quyết định đã lưu.
 5. Mức rà soát không tự quyết định kết quả thi. Cần thi thử và đối chiếu với nhận xét của giám thị trước khi dùng ngưỡng mặc định 30/70 cho kỳ thi thật.
 
 ## Cài đặt và dữ liệu
@@ -31,7 +31,7 @@ Mã nguồn app, backend và dashboard đã có trong cùng kho Git. Trên máy 
 - Tạo phòng, tắt micro, webcam và đồng hồ hệ thống. Cuộn đến cuối danh sách để kiểm tra từng công tắc rồi lưu. Mở chi tiết phòng và kiểm tra có 7/10 chức năng được bật.
 - Vào phòng từ app. Kiểm tra thông báo về webcam và micro. Danh sách kiểm tra trước thi chỉ liệt kê các mục áp dụng. Các kiểm tra bắt buộc gồm kết nối, WebView2, phiên bản Windows và Remote Desktop.
 - **Chống chụp màn hình** điều khiển bảo vệ nội dung cửa sổ. Khi bật thêm **Phím tắt hệ thống**, app chặn Print Screen. Tắt chống chụp cho phép phím Print Screen đi qua. Phím Windows và Alt+Tab vẫn chịu quy tắc phím tắt hệ thống. Quy tắc trong trang thi như chặn F12 vẫn áp dụng.
-- Bản chấm 1.3.1 bỏ qua sự kiện Print Screen, bộ nhớ tạm, phím tắt Windows và lỗi bộ giám sát tương ứng khi quy tắc liên quan bị tắt. Nhật ký gốc và điểm đã lưu vẫn được giữ. Dùng **Xem trước chấm lại** để đối chiếu trước khi quyết định chấm lại phiên cũ.
+- Bản chấm 1.3.1 bỏ qua sự kiện Print Screen, bộ nhớ tạm, phím tắt Windows và lỗi bộ giám sát tương ứng khi quy tắc liên quan bị tắt. Nhật ký gốc và điểm đã lưu vẫn được giữ.
 
 - Backend dùng PostgreSQL và Sequelize như trước. Khi khởi động, `connectDB` tạo bảng `score_runs`, thêm các cột cấu hình, kết quả, khoảng mất kết nối, mốc dừng lưu clip và bật RLS cho bảng mới. Tài khoản DB của server cần quyền DDL và quyền truy cập qua RLS theo cấu hình hiện có. [Schema Supabase](../backend/supabase/schema.sql) cũng chứa thay đổi này. Không cần xóa bảng hay đặt lại dữ liệu.
 - Chạy backend với `npm run start --prefix backend`, dashboard với `npm run dev --prefix frontend`, app với `pnpm tauri dev` theo cấu hình URL của dự án. Đừng bật `PROCTOR_DEV` khi kiểm tra tín hiệu OS vì một số monitor ở chế độ này chỉ ghi log.
@@ -43,8 +43,8 @@ Mã nguồn app, backend và dashboard đã có trong cùng kho Git. Trên máy 
 
 - Áp dụng 31 luật với giới hạn riêng từng loại. USB 40 và audio 30 đạt Đỏ. Chỉ tiến trình có mốc thời gian mới được nâng do kéo dài. USB chưa có mã thiết bị thì phải có lần rút ở giữa để xác nhận lần cắm tiếp theo. Chưa có whitelist phân loại phụ kiện.
 - App mới băm cả mốc đơn điệu và mã lần khởi động trong `payload._clock`. Phiên thiếu dữ liệu đồng hồ cũ hoặc có hash lỗi có cảnh báo riêng. Không thể tạo lại dữ liệu monitor chưa thu. Coverage là ước tính dựa trên heartbeat và các khoảng ngừng giám sát đã ghi nhận.
-- Chưa bật điểm tổ hợp giai đoạn 2. Webcam gửi loại phát hiện, số khung hình đạt điều kiện và thời lượng. Ảnh chỉ dùng cho xem trước tại máy. Audio vẫn dùng WAV cục bộ, tối đa 10 clip trong một lần chạy monitor. Khi nhận lệnh dừng lưu sau mức Đỏ, app vẫn gửi sự kiện. Chưa bổ sung upload và phát lại bằng chứng trên Supabase Storage. Chấm lại không thể khôi phục clip đã bỏ qua.
-- Các nhóm phiên Xanh có dữ liệu kém hoặc cảnh báo cần kiểm tra được tách khỏi lấy mẫu. Chọn mẫu dựa trên hash ID phiên để chấm lại không làm đổi mẫu khi giữ nguyên tỷ lệ.
+- Chưa bật điểm tổ hợp giai đoạn 2. Webcam gửi loại phát hiện, số khung hình đạt điều kiện và thời lượng. Ảnh chỉ dùng cho xem trước tại máy. Audio vẫn dùng WAV cục bộ, tối đa 10 clip trong một lần chạy monitor. Khi nhận lệnh dừng lưu sau mức Đỏ, app vẫn gửi sự kiện. Chưa bổ sung upload và phát lại bằng chứng trên Supabase Storage.
+- Các nhóm phiên Xanh có dữ liệu kém hoặc cảnh báo cần kiểm tra được tách khỏi lấy mẫu. Chọn mẫu dựa trên hash ID phiên để mẫu ổn định khi giữ nguyên tỷ lệ.
 
 ## Kiểm tra
 

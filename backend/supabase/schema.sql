@@ -97,6 +97,7 @@ ALTER TABLE exam_rooms ADD COLUMN IF NOT EXISTS risk_locked BOOLEAN NOT NULL DEF
 ALTER TABLE tauri_sessions ADD COLUMN IF NOT EXISTS risk_score JSONB;
 ALTER TABLE tauri_sessions ADD COLUMN IF NOT EXISTS risk_gaps JSONB;
 ALTER TABLE tauri_sessions ADD COLUMN IF NOT EXISTS evidence_stopped_at TIMESTAMPTZ;
+ALTER TABLE tauri_sessions ADD COLUMN IF NOT EXISTS admission VARCHAR(16) NOT NULL DEFAULT 'approved';
 
 CREATE TABLE IF NOT EXISTS public.score_runs (
   id UUID PRIMARY KEY,
@@ -120,6 +121,8 @@ CREATE INDEX IF NOT EXISTS exam_rooms_teacher_id_idx
 
 CREATE INDEX IF NOT EXISTS tauri_sessions_room_id_student_id
   ON public.tauri_sessions (room_id, student_id);
+CREATE INDEX IF NOT EXISTS tauri_sessions_room_id_machine_id
+  ON public.tauri_sessions (room_id, machine_id);
 
 CREATE INDEX IF NOT EXISTS tauri_events_session_type_idx
   ON public.tauri_events (session_id, (jsonb_extract_path_text(event, 'type')));

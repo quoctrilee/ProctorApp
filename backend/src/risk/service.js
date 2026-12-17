@@ -7,7 +7,7 @@ import TauriSession from '../models/TauriSession.js'
 import ScoreRun from '../models/ScoreRun.js'
 import { canonicalize } from '../libs/eventHash.js'
 import { normalizeConfig } from './rules.js'
-import { algorithm, score } from './score.js'
+import { score } from './score.js'
 
 // Bounded per-process cache. Only publish committed prefixes, never a pending batch.
 const logs = new Map()
@@ -46,11 +46,7 @@ export async function freezeRoom(room, transaction) {
   }
 }
 
-export async function calculate(session, config, transaction) {
-  return score(await loadLog(session, transaction), session, config)
-}
-
-export async function persist(session, config, result, transaction, user = null) {
+async function persist(session, config, result, transaction) {
   const version = (session.risk_score?.version ?? 0) + 1
   const config_version = createHash('sha256').update(canonicalize(config)).digest('hex')
   const current = { ...result, version, config_version }
@@ -62,7 +58,7 @@ export async function persist(session, config, result, transaction, user = null)
       last_seen: session.last_seen, finish_reason: session.finish_reason,
     }
     await ScoreRun.create({
-      id: current.run_id, session_id: session.id, created_by: user, result: current, config, inputs,
+      id: current.run_id, session_id: session.id, result: current, config, inputs,
     }, { transaction })
   }
   const stop = result.provisional && result.level === 2 && config.stop_evidence_at_red
@@ -78,13 +74,8 @@ export async function persist(session, config, result, transaction, user = null)
 export async function updateScore(session, transaction, room) {
   if (!session.started_at || session.finish_reason === 'cancelled') return
   room ??= await ExamRoom.findByPk(session.room_id, { transaction })
-  let config = normalizeConfig(room.risk_config ?? {})
-  // Late events after a timeout must not silently undo an administrator's rescore.
-  if (session.risk_score?.run_id) {
-    const prior = await ScoreRun.findByPk(session.risk_score.run_id, { transaction })
-    if (prior) config = normalizeConfig(prior.config)
-  }
-  const result = await calculate(session, config, transaction)
+  const config = normalizeConfig(room.risk_config ?? {})
+  const result = score(await loadLog(session, transaction), session, config)
   const { version, config_version, ...previous } = session.risk_score ?? {}
   if (result.provisional && canonicalize(result) === canonicalize(previous)) return
   await persist(session, config, result, transaction)
@@ -101,20 +92,4 @@ export async function finalizeMissing() {
       if (session && (!session.risk_score || session.risk_score.provisional)) await updateScore(session, transaction)
     })
   }
-}
-
-export function preview(config, records) {
-  const before = [0, 0, 0], after = [0, 0, 0]
-  const versions = []
-  for (const { session, result } of records) {
-    if (session.risk_score) before[session.risk_score.level]++
-    after[result.level]++
-    versions.push([session.id, session.risk_score?.version ?? 0, session.last_seq, result.level, result.total_score])
-  }
-  const token = createHash('sha256').update(canonicalize({ algorithm, config, versions })).digest('hex')
-  const points = records.length === 1 ? {
-    before: records[0].session.risk_score?.total_score ?? null,
-    after: records[0].result.total_score,
-  } : undefined
-  return { before, after, token, count: records.length, points }
 }

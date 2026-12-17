@@ -17,6 +17,7 @@ const TauriSession = sequelize.define('TauriSession', {
   started_at: DataTypes.DATE,
   ended_at: DataTypes.DATE,
   finish_reason: DataTypes.STRING(64),
+  admission: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'approved', validate: { isIn: [['approved', 'blocked']] } },
   start_requested: { type: DataTypes.BOOLEAN, defaultValue: false, allowNull: false },
   end_requested: { type: DataTypes.BOOLEAN, defaultValue: false, allowNull: false },
   risk_score: DataTypes.JSONB,
@@ -27,7 +28,7 @@ const TauriSession = sequelize.define('TauriSession', {
   event_counts: jsonColumn('event_counts'),
 }, {
   tableName: 'tauri_sessions',
-  indexes: [{ fields: ['room_id', 'student_id'] }],
+  indexes: [{ fields: ['room_id', 'student_id'] }, { fields: ['room_id', 'machine_id'] }],
 })
 
 TauriSession.belongsTo(ExamRoom, { as: 'room', foreignKey: 'room_id', onDelete: 'CASCADE' })
