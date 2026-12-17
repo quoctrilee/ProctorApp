@@ -18,6 +18,18 @@ const webcam = (rule, ms = 0) => event('WEBCAM_DETECTED', ms, { rule, frames: 10
 const ai = [webcam('webcam_phone'), webcam('webcam_multi_person'), webcam('webcam_book'), audio(6000)]
 const prints = [event('PRINT_ATTEMPT'), event('PRINT_ATTEMPT', 3000)]
 const usb = event('USB_DEVICE_ATTACHED')
+
+test('head pose uses webcam evidence, room policy and per-rule caps', () => {
+  const ids = ['webcam_head_turn', 'webcam_head_up', 'webcam_head_down']
+  const events = ids.map((id, i) => webcam(id, i * 10000))
+  assert.equal(run(events).total_score, 15)
+  assert.equal(run(events, { rules: { webcam_head_up: { enabled: false } } }).total_score, 10)
+  assert.equal(run(events, {}, { policy: { webcam_enabled: false } }).total_score, 0)
+  assert.equal(run([0, 10000, 20000, 30000].map(ms => webcam(ids[0], ms))).total_score, 15)
+  for (const [hits, duration_ms] of [[6, 3000], [10, 2999]]) {
+    assert.equal(run([event('WEBCAM_DETECTED', 0, { rule: ids[0], frames: 10, hits, duration_ms })]).total_score, 0)
+  }
+})
 const proc = event('process.blacklisted', 0, { process: 'one' })
 const end = time => event('process.exited', time, { process: 'ONE' })
 

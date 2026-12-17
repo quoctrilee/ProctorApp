@@ -29,6 +29,12 @@ const webcamHints: Record<string, string> = {
   no_face: "Vui lòng đưa khuôn mặt vào khung hình",
   multiple_faces: "Có nhiều khuôn mặt trong khung hình",
   phone: "Có vật thể giống điện thoại",
+  calibrating: "Nhìn thẳng vào camera trong 1,5 giây để căn chỉnh",
+  head_left: "Bạn đang quay đầu sang trái",
+  head_right: "Bạn đang quay đầu sang phải",
+  head_up: "Bạn đang ngẩng đầu",
+  head_down: "Bạn đang cúi đầu",
+  pose_unavailable: "Chưa đo được góc đầu",
 };
 
 function formatClock(ms: number): string {

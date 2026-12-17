@@ -40,6 +40,10 @@ pub struct FrameResult {
 }
 
 impl FrameResult {
+    pub(super) fn head_sample(&self) -> [Option<f64>; 4] {
+        [self.yaw, self.pitch, self.nose_offset, self.vertical_offset]
+    }
+
     pub fn face_count(&self) -> usize {
         self.face_count
     }
